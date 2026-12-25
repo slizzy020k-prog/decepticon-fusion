@@ -28,6 +28,23 @@ if (-not $pwsh) {
     throw 'PowerShell 7 (pwsh.exe) is required to run the Fusion launcher.'
 }
 
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class FusionConsoleControl
+{
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    public delegate bool HandlerRoutine(uint controlType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetConsoleCtrlHandler(HandlerRoutine handler, bool add);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GenerateConsoleCtrlEvent(uint controlEvent, uint processGroupId);
+}
+'@
+
 New-Item -ItemType Directory -Path $testRoot, $logDirectory -Force | Out-Null
 $env:LOCALAPPDATA = Join-Path $testRoot 'local-app-data'
 New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
@@ -75,16 +92,57 @@ function Start-ProcessTree {
         -WorkingDirectory $repository
 }
 
-function Stop-ProcessTree {
-    param([System.Diagnostics.Process]$Process)
+function Stop-FusionGracefully {
+    param(
+        [Parameter(Mandatory)]
+        [System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory)]
+        [int]$Port
+    )
 
-    if ($Process -and -not $Process.HasExited) {
-        & taskkill.exe /PID $Process.Id /T /F 2>$null | Out-Null
-        try {
-            $Process.WaitForExit(15000)
-        } catch {
-            # The process may exit between taskkill and WaitForExit.
+    if (-not $Process.HasExited) {
+        $ignoreCtrlC = [FusionConsoleControl+HandlerRoutine] { return $true }
+        if (-not [FusionConsoleControl]::SetConsoleCtrlHandler($ignoreCtrlC, $true)) {
+            throw "Could not protect the smoke-test shell from Ctrl+C (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
         }
+        try {
+            if (-not [FusionConsoleControl]::GenerateConsoleCtrlEvent(0, 0)) {
+                throw "Could not send Ctrl+C to the Fusion process (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+            }
+            if (-not $Process.WaitForExit(20000)) {
+                throw "Fusion did not stop within 20 seconds after Ctrl+C on port $Port."
+            }
+            if ($Process.ExitCode -ne 0) {
+                throw "Fusion exited with code $($Process.ExitCode) after the graceful stop request."
+            }
+        } finally {
+            [void][FusionConsoleControl]::SetConsoleCtrlHandler($ignoreCtrlC, $false)
+        }
+    }
+
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $listeners = @(
+            Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
+        )
+        if ($listeners.Count -eq 0) {
+            Write-Host "Fusion shut down cleanly and released port $Port."
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+
+    throw "Fusion still has a listener on port $Port after the graceful shutdown."
+}
+
+function Assert-NoListener {
+    param([Parameter(Mandatory)][int]$Port)
+
+    $listeners = @(
+        Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
+    )
+    if ($listeners.Count -ne 0) {
+        throw "Unexpected listener already uses port $Port."
     }
 }
 
@@ -170,6 +228,7 @@ if ($status.product -ne 'Decepticon Fusion') {
 }
 
 Write-Host "Starting the source launcher on 127.0.0.1:$SourcePort."
+Assert-NoListener -Port $SourcePort
 $launcher = Join-Path $repository 'scripts\fusion-launch.ps1'
 $escapedLauncher = $launcher.Replace("'", "''")
 $escapedWorkspace = $workspace.Replace("'", "''")
@@ -193,7 +252,9 @@ try {
     }
     Write-Host "Source dashboard passed on 127.0.0.1:$SourcePort; launcher printed its local URL."
 } finally {
-    Stop-ProcessTree -Process $sourceProcess
+    if ($sourceProcess) {
+        Stop-FusionGracefully -Process $sourceProcess -Port $SourcePort
+    }
 }
 
 Write-Host 'Checking that the CLI refuses a non-loopback bind.'
@@ -241,6 +302,7 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
 }
 
 Write-Host "Launching the one-folder executable on 127.0.0.1:$PackagePort."
+Assert-NoListener -Port $PackagePort
 $env:LOCALAPPDATA = Join-Path $testRoot 'packaged-local-app-data'
 $packageStdOut = Join-Path $logDirectory 'package-stdout.log'
 $packageStdErr = Join-Path $logDirectory 'package-stderr.log'
@@ -281,7 +343,9 @@ try {
         Write-Host 'The packaged executable opened a browser process.'
     }
 } finally {
-    Stop-ProcessTree -Process $packageProcess
+    if ($packageProcess) {
+        Stop-FusionGracefully -Process $packageProcess -Port $PackagePort
+    }
 }
 
 Write-Host "Backup and restore passed. The package is available at $package."
