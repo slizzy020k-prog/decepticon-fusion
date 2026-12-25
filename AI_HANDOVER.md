@@ -4,11 +4,11 @@
 
 - **Primary Repo**: `c:\Users\kambo\Code\decepticon-fusion\Decepticon`
 - **Upstream Clones (read-only reference)**: `c:\Users\kambo\Code\decepticon-fusion\upstream\{shadowclaw,pentestagent,ARTEX,shannon}`
-- **Active Branch**: `feat/decepticon-fusion`
+- **Active Branch**: `main` (merged from `feat/decepticon-fusion`; `feat/decepticon-fusion` deleted)
 - **Remotes**:
   - `origin`: `https://github.com/BitterSecurity/Decepticon.git` (upstream, read-only)
   - `fusion`: `https://github.com/slizzy020k-prog/decepticon-fusion.git` (user repo)
-- **Commits on `feat/decepticon-fusion`**:
+- **Key Fusion Commits**:
   - `ef121a3`: Phase 1 shared contracts, adapters, CLI, and licensing baseline
   - `b40f5a0`: Phase 2 privacy, hardware profiles, local AI, hardening, SARIF, and dashboard
 
