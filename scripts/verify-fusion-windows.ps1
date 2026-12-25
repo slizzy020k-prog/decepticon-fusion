@@ -87,8 +87,8 @@ function Start-ProcessTree {
     param(
         [Parameter(Mandatory)]
         [string]$FilePath,
-        [Parameter(Mandatory)]
-        [string[]]$ArgumentList,
+        [AllowEmptyCollection()]
+        [string[]]$ArgumentList = @(),
         [Parameter(Mandatory)]
         [string]$StdOutPath,
         [Parameter(Mandatory)]
