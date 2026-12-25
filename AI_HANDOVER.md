@@ -23,6 +23,8 @@
 
 - A real local FastAPI dashboard and CLI, launched by `decepticon-fusion`, with a prompt-test form wired to the active provider.
 - Local-compatible model endpoints, configurable timeouts/concurrency, same-origin-only redirects, structured JSON checks, local inference testing, and no automatic model downloads.
+- Ollama NDJSON and OpenAI-compatible SSE responses stream into the dashboard; an explicit cancel closes the provider connection, records partial local usage, and releases the provider slot.
+- Rediscovery replaces each provider's installed-model catalog, and saved roles that reference absent models display a warning until reassigned.
 - OS user-data workspace: `%LOCALAPPDATA%\DecepticonFusion` on Windows, with persistent SQLite state, memory, settings, audit records, reports, evidence, and backups.
 - Additive schema versioning and safe migration of legacy root-level SQLite databases; legacy source files are retained.
 - Provider token totals, estimated cost, request count, and latency summaries persist locally across restarts.
@@ -43,18 +45,17 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 
 ## Verification and limitations
 
-- Linux development environment, Python 3.13: 20 Fusion contract/integration/regression tests passed, including local provider discovery, structured inference, dashboard inference, and usage persistence after restart.
+- Linux development environment, Python 3.13: 21 Fusion contract/integration/regression tests passed, including loopback streaming for Ollama and OpenAI-compatible providers, cancellation, stale role warnings, structured inference, and usage persistence after restart.
 - Ruff passed for the changed Fusion modules and tests; Python compilation and `git diff --check` passed.
 - The lockfile passes `uv lock --check` on the documented minimum supported `uv` 0.13.14.
 - Local dashboard startup and key API routes were checked on loopback. Host-rebinding and cross-origin write requests returned 403; the dashboard returned a CSP nonce and the favicon returned 204.
 - TestClient currently emits a Starlette deprecation warning because its compatibility adapter uses `httpx`; the tests still pass.
-- Native Windows setup, packaging, and launch have not been run in this Linux environment. The Windows scripts and manual workflow are implemented but await a Windows 11 smoke test.
-- No live local model was installed or downloaded. Streaming/cancellable provider responses, advanced model capability detection, and the full monorepo test suite remain unverified.
+- The first native Windows workflow run stopped on a PowerShell parser error. The second run passed setup, workspace status, and source dashboard startup on loopback, including the local URL check, then failed at graceful shutdown because a PowerShell callback ran on a thread without a runspace. Both defects are fixed in the current main commit; backup/restore and packaging have not yet run. Rerun the workflow on the current exact commit before claiming Windows readiness.
+- No live local model was installed or downloaded. Advanced model capability detection and the full monorepo test suite remain unverified.
 - The dashboard has no account login; keep it loopback-only.
 
 ## Remaining verification
 
-1. On Windows 11, run setup, launch, backup/restore, and the one-folder build from a clean checkout.
+1. Pass the manual Windows workflow on the current main commit, including setup, loopback launch, backup/restore, package launch, and graceful shutdown.
 2. Test a supported local inference server on loopback without downloading model weights as part of routine development.
-3. Add streamed/cancellable provider responses and richer model capability detection.
-4. Run broader repository tests after the focused Fusion checks.
+3. Run broader repository tests after the focused Fusion checks.

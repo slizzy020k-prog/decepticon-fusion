@@ -37,11 +37,23 @@ public static class FusionConsoleControl
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     public delegate bool HandlerRoutine(uint controlType);
 
+    private static readonly HandlerRoutine IgnoreCurrentProcessCtrlC = IgnoreCtrlC;
+
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool SetConsoleCtrlHandler(HandlerRoutine handler, bool add);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool GenerateConsoleCtrlEvent(uint controlEvent, uint processGroupId);
+
+    private static bool IgnoreCtrlC(uint controlType)
+    {
+        return controlType == 0 || controlType == 1;
+    }
+
+    public static bool SetIgnoreCtrlC(bool ignore)
+    {
+        return SetConsoleCtrlHandler(IgnoreCurrentProcessCtrlC, ignore);
+    }
 }
 '@
 
@@ -101,8 +113,7 @@ function Stop-FusionGracefully {
     )
 
     if (-not $Process.HasExited) {
-        $ignoreCtrlC = [FusionConsoleControl+HandlerRoutine] { return $true }
-        if (-not [FusionConsoleControl]::SetConsoleCtrlHandler($ignoreCtrlC, $true)) {
+        if (-not [FusionConsoleControl]::SetIgnoreCtrlC($true)) {
             throw "Could not protect the smoke-test shell from Ctrl+C (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
         }
         try {
@@ -116,7 +127,7 @@ function Stop-FusionGracefully {
                 throw "Fusion exited with code $($Process.ExitCode) after the graceful stop request."
             }
         } finally {
-            [void][FusionConsoleControl]::SetConsoleCtrlHandler($ignoreCtrlC, $false)
+            [void][FusionConsoleControl]::SetIgnoreCtrlC($false)
         }
     }
 
