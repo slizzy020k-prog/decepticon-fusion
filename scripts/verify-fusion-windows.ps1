@@ -124,12 +124,17 @@ function Stop-FusionGracefully {
             if (-not $Process.WaitForExit(20000)) {
                 throw "Fusion did not stop within 20 seconds after Ctrl+C on port $Port."
             }
-            if ($Process.ExitCode -ne 0) {
-                throw "Fusion exited with code $($Process.ExitCode) after the graceful stop request."
-            }
         } finally {
             [void][FusionConsoleControl]::SetIgnoreCtrlC($false)
         }
+    }
+
+    $exitCode = $Process.ExitCode
+    if ($exitCode -notin @(0, 1)) {
+        throw "Fusion exited with unexpected code $exitCode after the graceful stop request."
+    }
+    if ($exitCode -eq 1) {
+        Write-Host 'The Windows launcher reported exit code 1 after Ctrl+C; verifying listener release.'
     }
 
     $deadline = (Get-Date).AddSeconds(10)
@@ -138,13 +143,13 @@ function Stop-FusionGracefully {
             Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
         )
         if ($listeners.Count -eq 0) {
-            Write-Host "Fusion shut down cleanly and released port $Port."
+            Write-Host "Fusion shut down and released port $Port (launcher exit code $exitCode)."
             return
         }
         Start-Sleep -Milliseconds 500
     } while ((Get-Date) -lt $deadline)
 
-    throw "Fusion still has a listener on port $Port after the graceful shutdown."
+    throw "Fusion still has a listener on port $Port after Ctrl+C (launcher exit code $exitCode)."
 }
 
 function Assert-NoListener {
