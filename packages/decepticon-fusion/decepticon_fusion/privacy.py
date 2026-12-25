@@ -10,8 +10,8 @@ import ipaddress
 import re
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -58,17 +58,68 @@ def redact_sensitive_text(text: str) -> str:
     return out
 
 
+def normalize_http_origin(url_or_host: str) -> tuple[str, str, int] | None:
+    """Parse an HTTP(S) destination into a credential-free, comparable origin."""
+    if not url_or_host or url_or_host != url_or_host.strip():
+        return None
+    if any(ord(char) < 33 or ord(char) == 127 for char in url_or_host):
+        return None
+
+    candidate = url_or_host if "://" in url_or_host else f"http://{url_or_host}"
+    try:
+        parsed = urlsplit(candidate)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+
+    if (
+        scheme not in {"http", "https"}
+        or not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or "%" in host
+    ):
+        return None
+
+    try:
+        host = ipaddress.ip_address(host).compressed
+    except ValueError:
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            return None
+
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    if not 1 <= port <= 65535:
+        return None
+    return scheme, host, port
+
+
+def _audit_destination(destination: str) -> str:
+    origin = normalize_http_origin(destination)
+    if origin is None:
+        return "[invalid-destination]"
+    scheme, host, port = origin
+    host_text = f"[{host}]" if ":" in host else host
+    default_port = 443 if scheme == "https" else 80
+    suffix = "" if port == default_port else f":{port}"
+    return f"{scheme}://{host_text}{suffix}"
+
+
 def is_local_destination(url_or_host: str) -> bool:
-    """Return True only when the destination resolves to loopback/localhost."""
-    if not url_or_host:
+    """Return True only for HTTP(S) localhost or literal loopback destinations."""
+    origin = normalize_http_origin(url_or_host)
+    if origin is None:
         return False
-    parsed = urlparse(url_or_host if "://" in url_or_host else f"http://{url_or_host}")
-    host = (parsed.hostname or "").strip().lower()
-    if host in {"localhost", "127.0.0.1", "::1"}:
+    _, host, _ = origin
+    if host == "localhost":
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback
+        return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
 
@@ -104,13 +155,24 @@ class EgressPolicyEngine:
         allow_crash_reporting: bool = False,
         approved_external_destinations: list[str] | None = None,
         redact_in_hybrid: bool = True,
+        audit_sink: Callable[[EgressAuditEntry], None] | None = None,
     ) -> None:
         self.mode = mode
         self.allow_telemetry = allow_telemetry
         self.allow_crash_reporting = allow_crash_reporting
-        self.approved_external_destinations: set[str] = set(approved_external_destinations or [])
+        self.approved_external_destinations: set[tuple[str, str, int]] = set()
+        for destination in approved_external_destinations or []:
+            origin = normalize_http_origin(destination)
+            if origin is None:
+                raise ValueError(f"invalid approved HTTP(S) destination: {destination!r}")
+            self.approved_external_destinations.add(origin)
         self.redact_in_hybrid = redact_in_hybrid
         self.audit_log: list[EgressAuditEntry] = []
+        self._audit_sink = audit_sink
+
+    def set_audit_sink(self, audit_sink: Callable[[EgressAuditEntry], None] | None) -> None:
+        """Attach durable audit persistence after the owner initializes its storage."""
+        self._audit_sink = audit_sink
 
     def evaluate(
         self,
@@ -174,9 +236,8 @@ class EgressPolicyEngine:
                     bytes_estimate=bytes_estimate,
                     retention_note=retention_note,
                 )
-            if self.approved_external_destinations and not any(
-                destination.startswith(p) for p in self.approved_external_destinations
-            ):
+            destination_origin = normalize_http_origin(destination)
+            if self.approved_external_destinations and destination_origin not in self.approved_external_destinations:
                 return self._record(
                     category,
                     destination,
@@ -239,18 +300,24 @@ class EgressPolicyEngine:
         bytes_estimate: int = 0,
         retention_note: str = "",
     ) -> EgressDecision:
-        self.audit_log.append(
-            EgressAuditEntry(
-                privacy_mode=self.mode,
-                category=category,
-                destination=destination,
-                data_classification=classification,
-                allowed=allowed,
-                reason=reason,
-                bytes_estimate=bytes_estimate,
-                provider_retention_note=retention_note,
-            )
+        entry = EgressAuditEntry(
+            privacy_mode=self.mode,
+            category=category,
+            destination=_audit_destination(destination),
+            data_classification=classification,
+            allowed=allowed,
+            reason=reason,
+            bytes_estimate=max(0, bytes_estimate),
+            provider_retention_note=retention_note,
         )
+        self.audit_log.append(entry)
+        if self._audit_sink is not None:
+            try:
+                self._audit_sink(entry)
+            except Exception as exc:
+                raise RuntimeError(
+                    "egress audit could not be persisted; refusing the destination"
+                ) from exc
         return EgressDecision(
             allowed=allowed,
             reason=reason,

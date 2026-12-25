@@ -8,6 +8,7 @@ hardware resource governance, persistent SQLite state, audit log, and reporting.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ from decepticon_fusion.hardware import HardwareDetector, HardwareInfo, ResourceG
 from decepticon_fusion.memory import FusionMemoryStore
 from decepticon_fusion.model_routing import FusionModelRouter
 from decepticon_fusion.pentestagent_adapter import ControlledWorkerPool
-from decepticon_fusion.privacy import EgressPolicyEngine, PrivacyMode
+from decepticon_fusion.privacy import EgressAuditEntry, EgressPolicyEngine, PrivacyMode
 from decepticon_fusion.recovery import AdaptiveRecoveryEngine
 from decepticon_fusion.reflection import ReflectionEngine
 from decepticon_fusion.reporting import export_report_bundle
@@ -51,6 +52,7 @@ class DecepticonFusionControlPlane:
         chosen_profile = resource_profile or self.hardware.recommended_profile
         self.governor = ResourceGovernor(chosen_profile)
         self.egress = EgressPolicyEngine(mode=privacy_mode)
+        self._state_lock = threading.RLock()
 
         self.agents = CapabilityAgentRegistry()
         self.catalogue = CanonicalToolCatalogue()
@@ -68,6 +70,7 @@ class DecepticonFusionControlPlane:
             check_same_thread=False,
         )
         self._init_state_tables()
+        self.egress.set_audit_sink(self._persist_egress_audit)
 
         self.engagements: dict[str, EngagementRecord] = {}
         self.manifests: dict[str, EngagementScopeManifest] = {}
@@ -85,6 +88,12 @@ class DecepticonFusionControlPlane:
         self._state_conn.execute(
             "CREATE TABLE IF NOT EXISTS audit_events (event_id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL, event_json TEXT NOT NULL)"
         )
+        self._state_conn.execute(
+            "CREATE TABLE IF NOT EXISTS egress_audit_events (audit_id TEXT PRIMARY KEY, event_json TEXT NOT NULL)"
+        )
+        self._state_conn.execute(
+            "CREATE TABLE IF NOT EXISTS settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)"
+        )
         self._state_conn.commit()
 
     def _load_persisted_state(self) -> None:
@@ -99,25 +108,55 @@ class DecepticonFusionControlPlane:
             self.manifests[eng_id] = EngagementScopeManifest.model_validate_json(raw)
         for (raw,) in self._state_conn.execute("SELECT event_json FROM audit_events"):
             self.audit_log.append(AuditEvent.model_validate_json(raw))
+        for (raw,) in self._state_conn.execute(
+            "SELECT event_json FROM egress_audit_events ORDER BY rowid"
+        ):
+            self.egress.audit_log.append(EgressAuditEntry.model_validate_json(raw))
+        mode_row = self._state_conn.execute(
+            "SELECT setting_value FROM settings WHERE setting_key = ?",
+            ("privacy_mode",),
+        ).fetchone()
+        if mode_row is not None:
+            self.egress.mode = PrivacyMode(mode_row[0])
 
     def _persist_engagement(self, eng: EngagementRecord, manifest: EngagementScopeManifest) -> None:
-        self._state_conn.execute(
-            "INSERT OR REPLACE INTO engagements (engagement_id, record_json) VALUES (?, ?)",
-            (eng.engagement_id, eng.model_dump_json()),
-        )
-        self._state_conn.execute(
-            "INSERT OR REPLACE INTO manifests (engagement_id, manifest_json) VALUES (?, ?)",
-            (eng.engagement_id, manifest.model_dump_json()),
-        )
-        self._state_conn.commit()
+        with self._state_lock:
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO engagements (engagement_id, record_json) VALUES (?, ?)",
+                (eng.engagement_id, eng.model_dump_json()),
+            )
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO manifests (engagement_id, manifest_json) VALUES (?, ?)",
+                (eng.engagement_id, manifest.model_dump_json()),
+            )
+            self._state_conn.commit()
 
     def _record_audit(self, event: AuditEvent) -> None:
         self.audit_log.append(event)
-        self._state_conn.execute(
-            "INSERT OR REPLACE INTO audit_events (event_id, engagement_id, event_json) VALUES (?, ?, ?)",
-            (event.event_id, event.engagement_id, event.model_dump_json()),
-        )
-        self._state_conn.commit()
+        with self._state_lock:
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO audit_events (event_id, engagement_id, event_json) VALUES (?, ?, ?)",
+                (event.event_id, event.engagement_id, event.model_dump_json()),
+            )
+            self._state_conn.commit()
+
+    def _persist_egress_audit(self, event: EgressAuditEntry) -> None:
+        with self._state_lock:
+            self._state_conn.execute(
+                "INSERT INTO egress_audit_events (audit_id, event_json) VALUES (?, ?)",
+                (event.audit_id, event.model_dump_json()),
+            )
+            self._state_conn.commit()
+
+    def set_privacy_mode(self, mode: PrivacyMode) -> None:
+        """Persist the operator-selected egress mode before applying it."""
+        with self._state_lock:
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                ("privacy_mode", mode.value),
+            )
+            self._state_conn.commit()
+            self.egress.mode = mode
 
     def create_engagement(
         self,

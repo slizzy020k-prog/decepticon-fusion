@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Iterator
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from pydantic import BaseModel, Field
 
@@ -25,6 +26,7 @@ from decepticon_fusion.privacy import (
     EgressPolicyEngine,
     PrivacyMode,
     is_local_destination,
+    normalize_http_origin,
 )
 
 
@@ -57,6 +59,18 @@ class ProviderProfile:
     retention_note: str = ""
     enabled: bool = True
 
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise ValueError("provider name must not be empty")
+        if not 0 < self.timeout_seconds <= 300:
+            raise ValueError("provider timeout must be greater than 0 and at most 300 seconds")
+        if self.max_concurrent < 1:
+            raise ValueError("provider concurrency must be at least 1")
+        if self.cost_per_1k_tokens_usd < 0:
+            raise ValueError("provider token cost must not be negative")
+        if self.base_url is not None and normalize_http_origin(self.base_url) is None:
+            raise ValueError("provider base_url must be a valid HTTP(S) URL without credentials")
+
     @property
     def is_local(self) -> bool:
         if self.kind in LOCAL_PROVIDER_KINDS and self.base_url:
@@ -72,10 +86,14 @@ class ProviderProfile:
             "lm_studio": "http://127.0.0.1:1234/v1",
             "llama_cpp": "http://127.0.0.1:8080/v1",
             "openai": "https://api.openai.com/v1",
+            "anthropic": "https://api.anthropic.com/v1",
+            "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
             "openrouter": "https://openrouter.ai/api/v1",
             "deepseek": "https://api.deepseek.com/v1",
         }
-        return defaults.get(self.kind, "http://127.0.0.1:11434")
+        if self.kind not in defaults:
+            raise ValueError(f"provider kind {self.kind!r} requires an explicit base_url")
+        return defaults[self.kind]
 
     def is_credential_configured(self) -> bool:
         if self.kind in LOCAL_PROVIDER_KINDS and not self.api_key_env:
@@ -103,6 +121,23 @@ class InferenceResult(BaseModel):
     latency_ms: float = 0.0
     structured_valid: bool | None = None
     redacted_egress: bool = False
+
+
+class _SameOriginRedirectHandler(HTTPRedirectHandler):
+    """Reject provider redirects that could move prompts or credentials elsewhere."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if normalize_http_origin(req.full_url) != normalize_http_origin(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class FusionModelRouter:
@@ -176,7 +211,9 @@ class FusionModelRouter:
         req.add_header("Content-Type", "application/json")
         for k, v in (headers or {}).items():
             req.add_header(k, v)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        proxy_handler = ProxyHandler({}) if is_local_destination(url) else ProxyHandler()
+        opener = build_opener(proxy_handler, _SameOriginRedirectHandler())
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw else {}
 

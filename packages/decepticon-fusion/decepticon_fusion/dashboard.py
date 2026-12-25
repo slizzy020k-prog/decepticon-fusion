@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from decepticon_fusion.hardware import HardwareDetector
 from decepticon_fusion.model_routing import ProviderProfile
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.pentestagent_adapter import BUILTIN_PLAYBOOKS
-from decepticon_fusion.privacy import PrivacyMode
+from decepticon_fusion.privacy import PrivacyMode, normalize_http_origin
 
 
 class CreateEngagementRequest(BaseModel):
@@ -42,6 +43,7 @@ class AssignRoleRequest(BaseModel):
 
 class PrivacyModeRequest(BaseModel):
     mode: PrivacyMode
+    confirm_external_egress: bool = False
 
 
 _DASHBOARD_HTML = """<!DOCTYPE html>
@@ -84,17 +86,18 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
 <body>
 <nav>
   <div class="brand">DECEPTICON</div>
-  <button class="nav-btn active" onclick="showPage('overview', this)">Overview</button>
-  <button class="nav-btn" onclick="showPage('engagements', this)">Engagements</button>
-  <button class="nav-btn" onclick="showPage('models', this)">AI Models</button>
-  <button class="nav-btn" onclick="showPage('agents', this)">Agents &amp; Services</button>
-  <button class="nav-btn" onclick="showPage('assets', this)">Asset Intelligence</button>
-  <button class="nav-btn" onclick="showPage('findings', this)">Findings &amp; Evidence</button>
-  <button class="nav-btn" onclick="showPage('memory', this)">Memory &amp; Reflection</button>
-  <button class="nav-btn" onclick="showPage('reports', this)">Reports</button>
-  <button class="nav-btn" onclick="showPage('privacy', this)">Settings &amp; Privacy</button>
+  <button class="nav-btn active" data-page="overview">Overview</button>
+  <button class="nav-btn" data-page="engagements">Engagements</button>
+  <button class="nav-btn" data-page="models">AI Models</button>
+  <button class="nav-btn" data-page="agents">Agents &amp; Services</button>
+  <button class="nav-btn" data-page="assets">Asset Intelligence</button>
+  <button class="nav-btn" data-page="findings">Findings &amp; Evidence</button>
+  <button class="nav-btn" data-page="memory">Memory &amp; Reflection</button>
+  <button class="nav-btn" data-page="reports">Reports</button>
+  <button class="nav-btn" data-page="privacy">Settings &amp; Privacy</button>
 </nav>
 <main>
+  <div id="app-status" role="status" aria-live="polite"></div>
   <section id="overview" class="page active">
     <h2>System Overview</h2>
     <div class="grid" id="overview-cards"></div>
@@ -105,7 +108,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="card row">
       <input id="eng-name" placeholder="Engagement name">
       <input id="eng-targets" placeholder="Targets (comma-separated)">
-      <button class="btn" onclick="createEngagement()">Create Engagement</button>
+      <button class="btn" id="create-engagement">Create Engagement</button>
     </div>
     <div class="card"><table id="eng-table"><thead><tr><th>ID</th><th>Name</th><th>Status</th><th>Targets</th><th>Action</th></tr></thead><tbody></tbody></table></div>
   </section>
@@ -115,7 +118,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       <input id="prov-name" placeholder="Provider name (e.g. local_ollama)">
       <select id="prov-kind"><option value="ollama">ollama</option><option value="lm_studio">lm_studio</option><option value="llama_cpp">llama_cpp</option><option value="openai_compatible">openai_compatible</option><option value="openai">openai</option><option value="anthropic">anthropic</option></select>
       <input id="prov-url" placeholder="Base URL (optional)">
-      <button class="btn" onclick="addProvider()">Add Provider</button>
+      <button class="btn" id="add-provider">Add Provider</button>
     </div>
     <div class="card"><pre id="models-json">Loading...</pre></div>
   </section>
@@ -135,8 +138,8 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <h2>Memory &amp; Reflection</h2>
     <div class="card row">
       <input id="mem-query" placeholder="Search memory...">
-      <button class="btn" onclick="searchMemory()">Search</button>
-      <button class="btn" onclick="pruneMemory()">Prune Expired</button>
+      <button class="btn" id="search-memory">Search</button>
+      <button class="btn" id="prune-memory">Prune Expired</button>
     </div>
     <div class="card"><pre id="memory-json">Enter a query to search semantic memory.</pre></div>
   </section>
@@ -148,13 +151,21 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <h2>Settings &amp; Privacy</h2>
     <div class="card row">
       <select id="priv-mode"><option value="local_only">LOCAL ONLY</option><option value="hybrid">HYBRID</option><option value="cloud">CLOUD</option></select>
-      <button class="btn" onclick="setPrivacyMode()">Apply Privacy Mode</button>
+      <button class="btn" id="apply-privacy-mode">Apply Privacy Mode</button>
     </div>
     <div class="card"><pre id="privacy-json">Loading...</pre></div>
   </section>
 </main>
-<script>
+<script nonce="__SCRIPT_NONCE__">
 let currentEngId = null;
+let privacyMode = 'local_only';
+const statusNode = document.getElementById('app-status');
+function showStatus(message) {
+  statusNode.textContent = message;
+}
+function showError(error) {
+  showStatus(`Request failed: ${error instanceof Error ? error.message : String(error)}`);
+}
 function showPage(id, btn) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
@@ -162,71 +173,152 @@ function showPage(id, btn) {
   if (btn) btn.classList.add('active');
   refreshAll();
 }
-async function api(path, opts) {
-  const r = await fetch(path, opts);
-  return await r.json();
+async function api(path, options = {}) {
+  const response = await fetch(path, {...options, credentials: 'same-origin'});
+  let result = null;
+  try { result = await response.json(); } catch (_) { /* Handled by the HTTP status below. */ }
+  if (!response.ok) {
+    throw new Error(result && result.detail ? String(result.detail) : `HTTP ${response.status}`);
+  }
+  return result;
 }
 async function refreshAll() {
-  const ov = await api('/api/overview');
-  document.getElementById('overview-cards').innerHTML = [
-    ['Privacy Mode', ov.privacy_mode],
-    ['Profile', ov.resource_profile],
-    ['Engagements', ov.engagements_count],
-    ['Providers', ov.providers_count],
-    ['Agents', ov.agents_count],
-    ['CPU / RAM Free', ov.hardware.cpu_cores + 'c / ' + ov.hardware.available_ram_gb + ' GB']
-  ].map(([k,v]) => `<div class="card"><div class="label">${k}</div><div class="value">${v}</div></div>`).join('');
-  document.getElementById('hw-json').textContent = JSON.stringify({hardware: ov.hardware, pressure: ov.memory_pressure}, null, 2);
+  try {
+    const ov = await api('/api/overview');
+    privacyMode = ov.privacy_mode || privacyMode;
+    const cards = [
+      ['Privacy Mode', privacyMode],
+      ['Profile', ov.resource_profile],
+      ['Engagements', ov.engagements_count],
+      ['Providers', ov.providers_count],
+      ['Agents', ov.agents_count],
+      ['CPU / RAM Free', `${ov.hardware.cpu_cores}c / ${ov.hardware.available_ram_gb} GB`]
+    ];
+    const cardNodes = cards.map(([labelText, valueText]) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const label = document.createElement('div');
+      label.className = 'label';
+      label.textContent = String(labelText);
+      const value = document.createElement('div');
+      value.className = 'value';
+      value.textContent = String(valueText);
+      card.append(label, value);
+      return card;
+    });
+    document.getElementById('overview-cards').replaceChildren(...cardNodes);
+    document.getElementById('hw-json').textContent = JSON.stringify({hardware: ov.hardware, pressure: ov.memory_pressure}, null, 2);
 
-  const engs = await api('/api/engagements');
-  const tbody = document.querySelector('#eng-table tbody');
-  tbody.innerHTML = engs.map(e => {
-    if (!currentEngId) currentEngId = e.engagement_id;
-    return `<tr><td>${e.engagement_id}</td><td>${e.name}</td><td>${e.status}</td><td>${(e.targets||[]).join(', ')}</td><td><button class="btn danger" onclick="emergencyStop('${e.engagement_id}')">Emergency Stop</button></td></tr>`;
-  }).join('');
+    const engs = await api('/api/engagements');
+    if (!currentEngId && engs.length) currentEngId = engs[0].engagement_id;
+    const rows = engs.map(e => {
+      const row = document.createElement('tr');
+      for (const value of [e.engagement_id, e.name, e.status, (e.targets || []).join(', ')]) {
+        const cell = document.createElement('td');
+        cell.textContent = String(value ?? '');
+        row.appendChild(cell);
+      }
+      const actionCell = document.createElement('td');
+      const stopButton = document.createElement('button');
+      stopButton.type = 'button';
+      stopButton.className = 'btn danger';
+      stopButton.textContent = 'Emergency Stop';
+      stopButton.addEventListener('click', () => emergencyStop(e.engagement_id));
+      actionCell.appendChild(stopButton);
+      row.appendChild(actionCell);
+      return row;
+    });
+    document.querySelector('#eng-table tbody').replaceChildren(...rows);
 
-  document.getElementById('models-json').textContent = JSON.stringify(await api('/api/models'), null, 2);
-  document.getElementById('agents-json').textContent = JSON.stringify(await api('/api/agents'), null, 2);
-  document.getElementById('privacy-json').textContent = JSON.stringify(await api('/api/privacy'), null, 2);
-  if (currentEngId) {
-    document.getElementById('assets-json').textContent = JSON.stringify(await api('/api/assets/' + currentEngId), null, 2);
-    document.getElementById('findings-json').textContent = JSON.stringify(await api('/api/findings/' + currentEngId), null, 2);
-    document.getElementById('reports-json').textContent = JSON.stringify(await api('/api/reports/' + currentEngId), null, 2);
+    document.getElementById('models-json').textContent = JSON.stringify(await api('/api/models'), null, 2);
+    document.getElementById('agents-json').textContent = JSON.stringify(await api('/api/agents'), null, 2);
+    const privacy = await api('/api/privacy');
+    document.getElementById('privacy-json').textContent = JSON.stringify(privacy, null, 2);
+    if (currentEngId) {
+      const id = encodeURIComponent(String(currentEngId));
+      document.getElementById('assets-json').textContent = JSON.stringify(await api(`/api/assets/${id}`), null, 2);
+      document.getElementById('findings-json').textContent = JSON.stringify(await api(`/api/findings/${id}`), null, 2);
+      document.getElementById('reports-json').textContent = JSON.stringify(await api(`/api/reports/${id}`), null, 2);
+    }
+    showStatus('');
+  } catch (error) {
+    showError(error);
   }
 }
 async function createEngagement() {
   const name = document.getElementById('eng-name').value.trim();
   const targets = document.getElementById('eng-targets').value.split(',').map(s => s.trim()).filter(Boolean);
-  if (!name || !targets.length) return;
-  const res = await api('/api/engagements', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, authorised_targets: targets})});
-  currentEngId = res.engagement.engagement_id;
-  refreshAll();
+  if (!name || !targets.length) {
+    showStatus('Enter an engagement name and at least one authorised target.');
+    return;
+  }
+  try {
+    const res = await api('/api/engagements', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, authorised_targets: targets})});
+    currentEngId = res.engagement.engagement_id;
+    await refreshAll();
+    showStatus('Engagement created.');
+  } catch (error) { showError(error); }
 }
 async function emergencyStop(id) {
-  await api('/api/engagements/' + id + '/emergency-stop', {method:'POST'});
-  refreshAll();
+  if (!window.confirm('Stop this engagement and cancel its active tasks?')) return;
+  try {
+    await api(`/api/engagements/${encodeURIComponent(String(id))}/emergency-stop`, {method:'POST'});
+    await refreshAll();
+    showStatus('Emergency stop applied.');
+  } catch (error) { showError(error); }
 }
 async function addProvider() {
   const name = document.getElementById('prov-name').value.trim();
   const kind = document.getElementById('prov-kind').value;
   const base_url = document.getElementById('prov-url').value.trim() || null;
-  if (!name) return;
-  await api('/api/models/providers', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, kind, base_url})});
-  refreshAll();
+  if (!name) {
+    showStatus('Enter a provider name.');
+    return;
+  }
+  try {
+    await api('/api/models/providers', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, kind, base_url})});
+    await refreshAll();
+    showStatus('Provider registered. Network access remains subject to the selected privacy mode.');
+  } catch (error) { showError(error); }
 }
 async function searchMemory() {
   const q = document.getElementById('mem-query').value.trim();
   if (!q) return;
-  document.getElementById('memory-json').textContent = JSON.stringify(await api('/api/memory/search?q=' + encodeURIComponent(q)), null, 2);
+  try {
+    document.getElementById('memory-json').textContent = JSON.stringify(await api('/api/memory/search?q=' + encodeURIComponent(q)), null, 2);
+    showStatus('');
+  } catch (error) { showError(error); }
 }
 async function pruneMemory() {
-  document.getElementById('memory-json').textContent = JSON.stringify(await api('/api/memory/prune', {method:'POST'}), null, 2);
+  try {
+    document.getElementById('memory-json').textContent = JSON.stringify(await api('/api/memory/prune', {method:'POST'}), null, 2);
+    showStatus('Expired memory entries were pruned.');
+  } catch (error) { showError(error); }
 }
 async function setPrivacyMode() {
   const mode = document.getElementById('priv-mode').value;
-  await api('/api/privacy/mode', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode})});
-  refreshAll();
+  const changesExternalPolicy = mode !== 'local_only' && mode !== privacyMode;
+  if (changesExternalPolicy && !window.confirm('This privacy mode can send data to external services. Continue only if you approve external egress.')) {
+    document.getElementById('priv-mode').value = privacyMode;
+    return;
+  }
+  try {
+    const result = await api('/api/privacy/mode', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({mode, confirm_external_egress: changesExternalPolicy})
+    });
+    privacyMode = result.mode;
+    await refreshAll();
+    showStatus(`Privacy mode set to ${privacyMode}.`);
+  } catch (error) { showError(error); }
 }
+document.querySelectorAll('.nav-btn').forEach(btn => btn.addEventListener('click', () => showPage(btn.dataset.page, btn)));
+document.getElementById('create-engagement').addEventListener('click', createEngagement);
+document.getElementById('add-provider').addEventListener('click', addProvider);
+document.getElementById('search-memory').addEventListener('click', searchMemory);
+document.getElementById('prune-memory').addEventListener('click', pruneMemory);
+document.getElementById('apply-privacy-mode').addEventListener('click', setPrivacyMode);
 refreshAll();
 </script>
 </body>
@@ -236,11 +328,57 @@ refreshAll();
 
 def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
     """Create the FastAPI application backed by the real Fusion Control Plane."""
-    app = FastAPI(title="Decepticon Fusion", version="0.1.0")
+    app = FastAPI(
+        title="Decepticon Fusion",
+        version="0.1.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    @app.middleware("http")
+    async def protect_local_dashboard(request: Request, call_next: Any) -> Any:
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            origin = request.headers.get("origin")
+            fetch_site = request.headers.get("sec-fetch-site", "").lower()
+            expected = normalize_http_origin(
+                f"{request.url.scheme}://{request.headers.get('host', '')}"
+            )
+            if fetch_site == "cross-site" or (
+                origin is not None and normalize_http_origin(origin) != expected
+            ):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "cross-origin dashboard changes are not allowed"},
+                )
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        )
+        return response
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return _DASHBOARD_HTML
+    def index() -> HTMLResponse:
+        nonce = secrets.token_urlsafe(18)
+        content = _DASHBOARD_HTML.replace("__SCRIPT_NONCE__", nonce)
+        policy = (
+            "default-src 'none'; "
+            f"script-src 'nonce-{nonce}'; "
+            "style-src 'unsafe-inline'; "
+            "img-src 'self' data:; "
+            "connect-src 'self'; "
+            "base-uri 'none'; "
+            "form-action 'self'; "
+            "frame-ancestors 'none'; "
+            "object-src 'none'"
+        )
+        return HTMLResponse(content=content, headers={"Content-Security-Policy": policy})
 
     @app.get("/api/overview")
     def overview() -> dict[str, Any]:
@@ -420,7 +558,16 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
 
     @app.post("/api/privacy/mode")
     def set_privacy_mode(req: PrivacyModeRequest) -> dict[str, str]:
-        cp.egress.mode = req.mode
+        if (
+            req.mode != PrivacyMode.LOCAL_ONLY
+            and req.mode != cp.egress.mode
+            and not req.confirm_external_egress
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="confirm external egress before changing to an external privacy mode",
+            )
+        cp.set_privacy_mode(req.mode)
         return {"mode": cp.egress.mode.value}
 
     return app
