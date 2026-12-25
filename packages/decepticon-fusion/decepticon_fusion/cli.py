@@ -165,23 +165,26 @@ def main(argv: list[str] | None = None) -> int:
             from decepticon_fusion.dashboard import create_dashboard_app
 
             app = create_dashboard_app(cp)
-            if args.open_browser:
-                server = uvicorn.Server(
-                    uvicorn.Config(
-                        app,
-                        host=args.host,
-                        port=args.port,
-                        access_log=False,
+            try:
+                if args.open_browser:
+                    server = uvicorn.Server(
+                        uvicorn.Config(
+                            app,
+                            host=args.host,
+                            port=args.port,
+                            access_log=False,
+                        )
                     )
-                )
-                threading.Thread(
-                    target=_open_browser_when_ready,
-                    args=(server, _browser_url(args.host, args.port)),
-                    daemon=True,
-                ).start()
-                server.run()
-            else:
-                uvicorn.run(app, host=args.host, port=args.port, access_log=False)
+                    threading.Thread(
+                        target=_open_browser_when_ready,
+                        args=(server, _browser_url(args.host, args.port)),
+                        daemon=True,
+                    ).start()
+                    server.run()
+                else:
+                    uvicorn.run(app, host=args.host, port=args.port, access_log=False)
+            except KeyboardInterrupt:
+                return 0
             return 0
     finally:
         cp.close()

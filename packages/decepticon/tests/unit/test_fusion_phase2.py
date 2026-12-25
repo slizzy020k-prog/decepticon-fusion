@@ -48,6 +48,7 @@ from decepticon_fusion import (
     wrap_untrusted_tool_output,
 )
 from decepticon_fusion.backup import create_workspace_backup, restore_workspace_backup
+from decepticon_fusion.cli import main as fusion_cli_main
 from decepticon_fusion.paths import default_workspace_path
 from decepticon_fusion.privacy import is_local_destination
 
@@ -198,6 +199,25 @@ def test_hardware_detection_and_memory_pressure() -> None:
     assert pressure.under_pressure is True
     assert pressure.effective_max_workers == 1
     assert pressure.effective_context_tokens == 4096
+
+
+def test_cli_serve_handles_ctrl_c_and_closes_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import uvicorn
+
+    def interrupt_server(*args: Any, **kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(uvicorn, "run", interrupt_server)
+    workspace = tmp_path / "ctrl-c-workspace"
+    assert fusion_cli_main(
+        ["--workspace", str(workspace), "serve", "--host", "127.0.0.1", "--port", "0"]
+    ) == 0
+
+    reopened = DecepticonFusionControlPlane(workspace)
+    reopened.close()
 
 
 def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
