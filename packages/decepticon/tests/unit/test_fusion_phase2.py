@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -200,6 +201,9 @@ def test_hardware_detection_and_memory_pressure() -> None:
 
 
 def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
+    stream_started = threading.Event()
+    stream_release = threading.Event()
+
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -220,8 +224,31 @@ def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
 
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0"))
-            _ = self.rfile.read(length)
+            payload = json.loads(self.rfile.read(length) or b"{}")
             if self.path == "/api/generate":
+                if payload.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-ndjson")
+                    self.end_headers()
+                    if payload.get("prompt") == "cancel fixture":
+                        self.wfile.write(b'{"response":"partial ","done":false}\n')
+                        self.wfile.flush()
+                        stream_started.set()
+                        stream_release.wait(timeout=10)
+                        try:
+                            self.wfile.write(
+                                b'{"response":"late","done":true,"prompt_eval_count":2,"eval_count":2}\n'
+                            )
+                            self.wfile.flush()
+                        except OSError:
+                            pass
+                    else:
+                        self.wfile.write(
+                            b'{"response":"streamed ","done":false}\n'
+                            b'{"response":"text","done":true,"prompt_eval_count":12,"eval_count":4}\n'
+                        )
+                        self.wfile.flush()
+                    return
                 body = json.dumps(
                     {
                         "response": json.dumps({"status": "ok", "finding_count": 0}),
@@ -229,6 +256,18 @@ def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
                         "eval_count": 8,
                     }
                 ).encode()
+            elif self.path == "/v1/chat/completions" and payload.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(
+                    b'data: {"choices":[{"delta":{"content":"compatible "}}]}\n\n'
+                    b'data: {"choices":[{"delta":{"content":"stream"}}]}\n\n'
+                    b'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+                self.wfile.flush()
+                return
             elif self.path == "/v1/chat/completions":
                 body = json.dumps(
                     {
@@ -299,6 +338,56 @@ def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
         assert dashboard_inference.status_code == 200
         assert dashboard_inference.json()["structured_valid"] is True
         assert router.get_usage("local_ollama").total_requests == 2
+        stream_id = str(uuid4())
+        streamed = client.post(
+            "/api/models/infer/stream",
+            json={
+                "request_id": stream_id,
+                "provider_name": "local_ollama",
+                "model_id": "qwen2.5-coder:7b-instruct-q4_K_M",
+                "prompt": "stream fixture",
+            },
+        )
+        assert streamed.status_code == 200
+        assert streamed.headers["content-type"].startswith("text/event-stream")
+        assert '"type":"token","content":"streamed "' in streamed.text
+        assert '"type":"token","content":"text"' in streamed.text
+        assert '"type":"done"' in streamed.text
+        assert router.get_usage("local_ollama").total_requests == 3
+
+        cancel_id = str(uuid4())
+        stream_body: list[str] = []
+        stream_client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+
+        def consume_cancellable_stream() -> None:
+            with stream_client.stream(
+                "POST",
+                "/api/models/infer/stream",
+                json={
+                    "request_id": cancel_id,
+                    "provider_name": "local_ollama",
+                    "model_id": "qwen2.5-coder:7b-instruct-q4_K_M",
+                    "prompt": "cancel fixture",
+                },
+            ) as response:
+                assert response.status_code == 200
+                stream_body.extend(response.iter_text())
+
+        consumer = threading.Thread(target=consume_cancellable_stream, daemon=True)
+        consumer.start()
+        assert stream_started.wait(timeout=3)
+        cancelled = client.post(
+            "/api/models/infer/cancel",
+            json={"request_id": cancel_id},
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json()["cancelled"] is True
+        stream_release.set()
+        consumer.join(timeout=5)
+        assert not consumer.is_alive()
+        assert any('"type":"cancelled"' in chunk for chunk in stream_body)
+        assert router.acquire_slot("local_ollama") is True
+        router.release_slot("local_ollama")
 
         oai_models = router.discover_models("local_lmstudio")
         assert [m.model_id for m in oai_models] == ["local-gguf-7b"]
@@ -308,6 +397,19 @@ def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
             prompt="Check health",
         )
         assert "Local OpenAI-compatible OK" in res2.content
+        compatible_stream = client.post(
+            "/api/models/infer/stream",
+            json={
+                "request_id": str(uuid4()),
+                "provider_name": "local_lmstudio",
+                "model_id": "local-gguf-7b",
+                "prompt": "stream with a local OpenAI-compatible service",
+            },
+        )
+        assert compatible_stream.status_code == 200
+        assert '"content":"compatible "' in compatible_stream.text
+        assert '"content":"stream"' in compatible_stream.text
+        assert '"prompt_tokens":10' in compatible_stream.text
 
         # LOCAL_ONLY must block cloud even if credential env is present
         with pytest.raises(PermissionError):
@@ -324,9 +426,9 @@ def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
     reopened = DecepticonFusionControlPlane(workspace)
     try:
         usage = reopened.model_router.get_usage("local_ollama")
-        assert usage.total_requests == 2
-        assert usage.prompt_tokens == 24
-        assert usage.completion_tokens == 16
+        assert usage.total_requests == 4
+        assert usage.prompt_tokens == 39
+        assert usage.completion_tokens == 22
     finally:
         reopened.close()
 
@@ -586,6 +688,7 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
 
 def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp_path: Path) -> None:
     requests_seen: list[str] = []
+    available_models = ["fixture-model:7b", "small-context:3b"]
 
     class _ModelHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -600,8 +703,8 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
             body = json.dumps(
                 {
                     "models": [
-                        {"name": "fixture-model:7b", "size": 1234},
-                        {"name": "small-context:3b", "size": 567},
+                        {"name": model_name, "size": 1234}
+                        for model_name in available_models
                     ]
                 }
             ).encode()
@@ -643,6 +746,8 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
         assert 'id="discover-models"' in page.text
         assert 'id="assignment-role"' in page.text
         assert 'id="assignment-context"' in page.text
+        assert 'id="cancel-inference"' in page.text
+        assert "missing_role_assignments" in page.text
 
         registered = client.post(
             "/api/models/providers",
@@ -678,6 +783,26 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
             "POST /api/show",
             "POST /api/show",
         ]
+        assigned_small_model = client.post(
+            "/api/models/assign",
+            json={
+                "role": "code_analysis",
+                "provider_name": "loopback-fixture",
+                "model_id": "small-context:3b",
+                "context_tokens": 2048,
+            },
+        )
+        assert assigned_small_model.status_code == 200
+        available_models.remove("small-context:3b")
+        rescanned = client.post("/api/models/providers/loopback-fixture/discover")
+        assert rescanned.status_code == 200
+        assert [model["model_id"] for model in rescanned.json()["models"]] == [
+            "fixture-model:7b"
+        ]
+        stale_assignments = client.get("/api/models").json()["missing_role_assignments"]
+        assert stale_assignments == {
+            "code_analysis": "loopback-fixture:small-context:3b"
+        }
 
         assigned = client.post(
             "/api/models/assign",
@@ -693,6 +818,17 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
             "loopback-fixture:fixture-model:7b"
         )
         assert assigned.json()["role_context_tokens"]["defensive_security"] == 8192
+        repaired = client.post(
+            "/api/models/assign",
+            json={
+                "role": "code_analysis",
+                "provider_name": "loopback-fixture",
+                "model_id": "fixture-model:7b",
+                "context_tokens": 4096,
+            },
+        )
+        assert repaired.status_code == 200
+        assert client.get("/api/models").json()["missing_role_assignments"] == {}
         assert client.post(
             "/api/models/assign",
             json={

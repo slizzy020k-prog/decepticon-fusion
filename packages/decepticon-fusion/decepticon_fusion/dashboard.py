@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from decepticon_fusion.backup import create_workspace_backup
 from decepticon_fusion.hardware import HardwareDetector
@@ -64,6 +67,14 @@ class InferenceRequest(BaseModel):
     temperature: float = Field(default=0.2, ge=0, le=2)
     max_tokens: int = Field(default=1024, ge=1, le=32768)
     require_json: bool = False
+
+
+class InferenceStreamRequest(InferenceRequest):
+    request_id: UUID
+
+
+class CancelInferenceRequest(BaseModel):
+    request_id: UUID
 
 
 class PrivacyModeRequest(BaseModel):
@@ -192,6 +203,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="row">
         <label class="check-field"><input id="infer-json" type="checkbox"> Require structured JSON</label>
         <button class="btn" id="run-inference">Run Inference</button>
+        <button class="btn danger" id="cancel-inference" disabled>Cancel Inference</button>
       </div>
       <pre id="inference-result">Select a provider and enter a model ID and prompt.</pre>
     </div>
@@ -253,6 +265,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 let currentEngId = null;
 let privacyMode = 'local_only';
 let modelCatalogData = null;
+let activeInference = null;
 const statusNode = document.getElementById('app-status');
 function showStatus(message) {
   statusNode.textContent = message;
@@ -478,9 +491,12 @@ function updateAssignmentContext() {
   const initial = Math.min(maximum, Math.max(1, saved));
   input.value = String(initial);
   const assignment = (modelCatalogData.role_assignments || {})[role];
-  document.getElementById('role-assignment-status').textContent = assignment
-    ? `Saved assignment: ${assignment} · ${saved.toLocaleString()} context tokens`
-    : 'No model assigned to this role yet.';
+  const missingAssignment = (modelCatalogData.missing_role_assignments || {})[role];
+  document.getElementById('role-assignment-status').textContent = missingAssignment
+    ? `Warning: saved model ${missingAssignment} for ${role.replaceAll('_', ' ')} is not currently discovered. Rediscover models or choose an installed model.`
+    : (assignment
+      ? `Saved assignment: ${assignment} · ${saved.toLocaleString()} context tokens`
+      : 'No model assigned to this role yet.');
 }
 function selectAssignedRoleModel() {
   if (!modelCatalogData) return;
@@ -599,12 +615,22 @@ async function runInference() {
     explicit_approval = true;
   }
   const button = document.getElementById('run-inference');
+  const cancelButton = document.getElementById('cancel-inference');
+  const resultNode = document.getElementById('inference-result');
+  const requestId = crypto.randomUUID();
+  const controller = new AbortController();
+  activeInference = {requestId, controller};
   button.disabled = true;
+  cancelButton.disabled = false;
+  resultNode.textContent = '';
   try {
-    const result = await api('/api/models/infer', {
+    const response = await fetch('/api/models/infer/stream', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
+      credentials:'same-origin',
+      signal:controller.signal,
       body: JSON.stringify({
+        request_id: requestId,
         provider_name,
         model_id,
         prompt,
@@ -613,14 +639,75 @@ async function runInference() {
         require_json: document.getElementById('infer-json').checked
       })
     });
-    document.getElementById('inference-result').textContent = JSON.stringify(result, null, 2);
-    await refreshAll();
-    showStatus('Inference completed; usage and latency were recorded locally.');
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const error = await response.json();
+        if (error && error.detail) detail = String(error.detail);
+      } catch (_) { /* Keep the HTTP status when no JSON error is returned. */ }
+      throw new Error(detail);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let completed = false;
+    let wasCancelled = false;
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream:true});
+      const events = buffer.split('\n\n');
+      buffer = events.pop() || '';
+      for (const event of events) {
+        const dataLine = event.split('\n').find(line => line.startsWith('data:'));
+        if (!dataLine) continue;
+        const payload = JSON.parse(dataLine.slice(5).trim());
+        if (payload.type === 'token') {
+          resultNode.textContent += payload.content;
+        } else if (payload.type === 'done') {
+          resultNode.textContent = JSON.stringify(payload.result, null, 2);
+          completed = true;
+        } else if (payload.type === 'cancelled') {
+          if (payload.content) resultNode.textContent = payload.content;
+          wasCancelled = true;
+          showStatus('Inference cancelled; partial text remains visible.');
+          completed = true;
+        } else if (payload.type === 'error') {
+          throw new Error(payload.message || 'Provider stream failed.');
+        }
+      }
+    }
+    if (!completed && !controller.signal.aborted) {
+      showStatus('Provider stream ended before a completion event arrived.');
+    }
+    if (completed && !wasCancelled && !controller.signal.aborted) {
+      showStatus('Inference completed; usage and latency were recorded locally.');
+    }
   } catch (error) {
-    showError(error);
+    if (controller.signal.aborted) {
+      showStatus('Inference cancelled.');
+    } else {
+      showError(error);
+    }
   } finally {
+    if (activeInference && activeInference.requestId === requestId) activeInference = null;
+    await refreshAll();
     button.disabled = false;
+    cancelButton.disabled = true;
   }
+}
+async function cancelInference() {
+  if (!activeInference) return;
+  const current = activeInference;
+  document.getElementById('cancel-inference').disabled = true;
+  try {
+    await api('/api/models/infer/cancel', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({request_id: current.requestId})
+    });
+  } catch (_) { /* Aborting the stream still releases the browser request. */ }
+  current.controller.abort();
 }
 async function searchMemory() {
   const q = document.getElementById('mem-query').value.trim();
@@ -726,11 +813,20 @@ document.getElementById('assignment-role').addEventListener('change', selectAssi
 document.getElementById('assignment-model').addEventListener('change', updateAssignmentContext);
 document.getElementById('assign-model').addEventListener('click', assignModel);
 document.getElementById('run-inference').addEventListener('click', runInference);
+document.getElementById('cancel-inference').addEventListener('click', cancelInference);
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);
 document.getElementById('create-backup').addEventListener('click', createBackup);
 document.getElementById('approve-origin').addEventListener('click', approveExternalOrigin);
 document.getElementById('apply-privacy-mode').addEventListener('click', setPrivacyMode);
+window.addEventListener('pagehide', () => {
+  if (!activeInference) return;
+  const body = new Blob(
+    [JSON.stringify({request_id: activeInference.requestId})],
+    {type:'application/json'}
+  );
+  navigator.sendBeacon('/api/models/infer/cancel', body);
+});
 refreshAll();
 </script>
 </body>
@@ -880,10 +976,19 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
                     },
                 }
             )
+        models = cp.model_router.list_models()
+        role_assignments = cp.model_router.get_role_assignments()
+        available_assignments = {f"{model.provider_name}:{model.model_id}" for model in models}
+        missing_role_assignments = {
+            role: assignment
+            for role, assignment in role_assignments.items()
+            if assignment not in available_assignments
+        }
         return {
             "providers": providers,
-            "models": [m.model_dump(mode="json") for m in cp.model_router.list_models()],
-            "role_assignments": cp.model_router.get_role_assignments(),
+            "models": [m.model_dump(mode="json") for m in models],
+            "role_assignments": role_assignments,
+            "missing_role_assignments": missing_role_assignments,
             "role_context_tokens": cp.model_router.get_role_context_tokens(),
             "task_roles": list(cp.model_router.TASK_ROLES),
             "context_limits": {
@@ -975,6 +1080,46 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
                 detail=f"provider request failed ({type(exc).__name__})",
             ) from exc
         return result.model_dump(mode="json")
+
+    @app.post("/api/models/infer/stream")
+    def infer_stream(req: InferenceStreamRequest) -> StreamingResponse:
+        request_id = str(req.request_id)
+        try:
+            events = cp.model_router.stream_infer(
+                request_id=request_id,
+                profile_name=req.provider_name,
+                model_id=req.model_id,
+                prompt=req.prompt,
+                classification=req.classification,
+                explicit_approval=req.explicit_approval,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+                require_json=req.require_json,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        def event_stream() -> Any:
+            for event in events:
+                yield f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            background=BackgroundTask(cp.model_router.cancel_inference, request_id),
+        )
+
+    @app.post("/api/models/infer/cancel")
+    def cancel_infer(req: CancelInferenceRequest) -> dict[str, Any]:
+        return {
+            "request_id": str(req.request_id),
+            "cancelled": cp.model_router.cancel_inference(str(req.request_id)),
+        }
 
     @app.post("/api/models/assign")
     def assign_model(req: AssignRoleRequest) -> dict[str, Any]:

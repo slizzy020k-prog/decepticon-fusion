@@ -60,7 +60,7 @@ function Invoke-FusionCli {
         $output = & $uv.Source run --locked --project $project decepticon-fusion @Arguments
         $exitCode = $LASTEXITCODE
         if ($exitCode -ne 0) {
-            throw "Fusion CLI failed with exit code $exitCode: $($output -join [Environment]::NewLine)"
+            throw "Fusion CLI failed with exit code ${exitCode}: $($output -join [Environment]::NewLine)"
         }
         return $output -join [Environment]::NewLine
     }
