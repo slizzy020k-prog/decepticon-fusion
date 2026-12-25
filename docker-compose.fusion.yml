@@ -1,0 +1,48 @@
+# Optional integration service profiles for Decepticon Fusion.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.fusion.yml --profile qdrant up -d
+#   docker compose -f docker-compose.yml -f docker-compose.fusion.yml --profile artex up -d
+#   docker compose -f docker-compose.yml -f docker-compose.fusion.yml --profile shannon up -d
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    profiles: ["qdrant", "fusion-all"]
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - fusion_qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama", "fusion-all"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - fusion_ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  artex-worker:
+    build:
+      context: ../upstream/ARTEX
+      dockerfile: Dockerfile
+    profiles: ["artex", "fusion-all"]
+    ports:
+      - "127.0.0.1:8091:8080"
+    environment:
+      - ARTEX_EGRESS_FAIL_CLOSED=1
+    restart: unless-stopped
+
+  shannon-worker:
+    build:
+      context: ../upstream/shannon
+      dockerfile: Dockerfile
+    profiles: ["shannon", "fusion-all"]
+    environment:
+      - SHANNON_LOCAL=1
+    restart: unless-stopped
+
+volumes:
+  fusion_qdrant_data:
+  fusion_ollama_data:

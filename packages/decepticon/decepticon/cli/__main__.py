@@ -7,6 +7,7 @@ import sys
 from decepticon.cli.auth import main as auth_main
 from decepticon.cli.blue_engagement import main as blue_engagement_main
 from decepticon.cli.export_transcript import main as export_transcript_main
+from decepticon.cli.fusion import main as fusion_main
 from decepticon.cli.scan import main as scan_main
 from decepticon.cli.schedule import main as schedule_main
 from decepticon.cli.telemetry import main as telemetry_main
@@ -28,6 +29,7 @@ def _print_help() -> int:
         "  telemetry          Inspect/control usage telemetry (status|preview|off|on)\n\n"
         "  view               Open a local engagement dashboard\n\n"
         "  time-window-resume Resume runs paused outside their RoE time window\n\n"
+        "  fusion             Unified Fusion control-plane operations (status|init-engagement|memory-search)\n\n"
         "Run a subcommand with --help for its flags.",
         file=sys.stderr,
     )
@@ -58,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         return view_main(rest)
     if sub == "time-window-resume":
         return time_window_resume_main(rest)
+    if sub == "fusion":
+        return fusion_main(rest)
     print(f"unknown subcommand: {sub}\n", file=sys.stderr)
     _print_help()
     return 2

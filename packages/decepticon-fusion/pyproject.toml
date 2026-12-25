@@ -1,0 +1,15 @@
+[project]
+name = "decepticon-fusion"
+version = "0.1.0"
+description = "Decepticon Fusion adapters (ShadowClaw, PentestAgent, ARTEX, Shannon)"
+requires-python = ">=3.13"
+dependencies = [
+    "decepticon-core",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["decepticon_fusion"]
