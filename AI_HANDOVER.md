@@ -2,12 +2,15 @@
 
 ## 1. Repository & Branch State
 
-- **Primary Repo**: `c:\Users\kambo\Code\decepticon-fusion\Decepticon`
+- **Primary Repo**: `https://github.com/slizzy020k-prog/decepticon-fusion`
 - **Upstream Clones (read-only reference)**: `c:\Users\kambo\Code\decepticon-fusion\upstream\{shadowclaw,pentestagent,ARTEX,shannon}`
-- **Active Branch**: `main` (merged from `feat/decepticon-fusion`; `feat/decepticon-fusion` deleted)
-- **Remotes**:
-  - `origin`: `https://github.com/BitterSecurity/Decepticon.git` (upstream, read-only)
-  - `fusion`: `https://github.com/slizzy020k-prog/decepticon-fusion.git` (user repo)
+- **Active Branch**: `main`
+- **Phase 3 Baseline**: `1effdd910dc1279acbbdc902f0a70eabd3271e0c`
+- **Development Workflow**: Work, test, and commit directly on `main`; do not create feature/task branches or pull requests.
+- **Push Target**: Push only verified fast-forward commits to `slizzy020k-prog/decepticon-fusion` `main`.
+- **Original Upstream**: `BitterSecurity/Decepticon` is read-only. Never push to it.
+- **History Safety**: Never force-push or rewrite history. If target `main` has diverged, stop and report before pushing.
+- **Replit Role**: Development and testing only. The finished application must run locally on Windows without Replit hosting, subscriptions, or cloud services.
 - **Key Fusion Commits**:
   - `ef121a3`: Phase 1 shared contracts, adapters, CLI, and licensing baseline
   - `b40f5a0`: Phase 2 privacy, hardware profiles, local AI, hardening, SARIF, and dashboard

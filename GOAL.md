@@ -59,7 +59,7 @@ following must be met with real measured evidence:
    regression in other representative flows. Elapsed time and install size are
    disclosed. A single-function or backup-CLI number is not a substitute for a
    product-wide improvement.
-5. Every migration PR is merged and present on remote `main`. On the final
+5. Every verified migration commit is present on remote `main`. On the final
    `main`, the supported features and execution flows, plus product and package
    verification, are re-run against the real install and upgrade artifacts.
    There is no outstanding required verification, approval, or data-migration
@@ -151,11 +151,12 @@ a decision together with observed evidence, and block the affected unit.
 | 4. Default path switch | Compose/packaging/docs changes, legacy execution paths removed | Fresh install and existing-data upgrade pass on the real artifacts |
 | 5. Product performance and final verification | Before/after resource raw data in the same environment, final `main` verification record | All termination conditions in the first section are met |
 
-Stages express dependencies. Do not bundle a stage into one PR. One PR carries
-one change and its verification evidence. A dependent PR starts from the latest
-`main` after confirming the previous PR merged. Independent investigation and
-tooling work can be separate PRs, but keep at most one in-progress PR for this
-goal at a time.
+Stages express dependencies. Keep commits focused and preserve the verification
+gate for each stage. All work takes place directly on `main`; do not create
+feature branches or pull requests. Before pushing, confirm the target `main`
+contains the local parent commit and that the change is verified. Never
+force-push or rewrite history. Keep at most one in-progress migration stage at
+a time.
 
 ## Product-level performance criterion
 

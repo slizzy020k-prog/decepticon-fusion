@@ -3,28 +3,33 @@
 The user reported GitHub Actions account billing/spending limits and requires
 local verification. Run applicable checks locally and record actual results and
 limitations. Inspect exact-head hosted checks when available; claim CI success
-only when it actually ran. Open qualified PRs ready for review and preserve
-repository protections.
+only when it actually ran. Push verified changes directly to the user-owned
+repository's `main`, preserving protections and history.
 
-Do not hand-edit `CHANGELOG.md` in feature, fix, documentation or maintenance
-PRs. Run `python3 scripts/changelog/sync.py` in a dedicated changelog sync or
-release worktree to generate Unreleased entries from merged PR metadata. The
-sync PR follows ordinary review and branch protections. Preserve the single
+Do not hand-edit `CHANGELOG.md` during feature, fix, documentation or maintenance
+work. Run `python3 scripts/changelog/sync.py` only for an explicitly requested
+changelog sync or release change on `main`. The sync commit must be verified
+before push. Preserve the single
 root history in `CHANGELOG.md`; do not create another changelog file. On release, move
 entries into a dated section using the actual version or immutable release
 identifier. Do not invent dates, bump unrelated versions or edit another dirty
 worktree. SaaS releases and OSS package versions are independent.
 
-For each task, fetch and confirm the latest remote main, then create a separate
-task branch/worktree from it. Preserve other dirty worktrees. After confirming
-the task PR merged, remove its worktree only after checking for uncommitted,
-unpushed or active/shared work.
+## Git workflow
 
-For local Rust runtime compilation, use `scripts/dev-rust.sh` from the task
-worktree. It shares one Cargo target under the Git common directory across
-worktrees, defaults to incremental compilation off and two jobs, and uses the
-local build-slot coordinator when installed. Keep full release verification;
-the shared target is a development cache, not a release artifact. See
+All Decepticon Fusion development takes place directly on `main`. Do not create
+feature branches, task branches, separate worktrees, or pull requests for this
+project. Before changing files, confirm that `main` is at the expected baseline
+and that the user-owned `slizzy020k-prog/decepticon-fusion` repository is the
+push target. Push only verified fast-forward commits to that repository's
+`main`. Treat `BitterSecurity/Decepticon` as read-only: never push to it. Never
+force-push or rewrite history.
+
+For local Rust runtime compilation, use `scripts/dev-rust.sh` from the main
+checkout. It uses a shared Cargo target, defaults to incremental compilation off
+and two jobs, and uses the local build-slot coordinator when installed. Keep
+full release verification; the shared target is a development cache, not a
+release artifact. See
 [Rust development builds](docs/development/rust-builds.md). Do not delete
 existing Cargo caches or another task's artifacts to free space.
 
