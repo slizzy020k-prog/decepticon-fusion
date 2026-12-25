@@ -8,18 +8,21 @@ under strict PrivacyMode and EgressPolicyEngine enforcement.
 from __future__ import annotations
 
 import json
+import math
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
-from typing import Any, Iterator
+from dataclasses import asdict, dataclass
+from typing import Any, Callable
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from decepticon_core.types.llm import LLMModelMapping
-from decepticon_fusion.hardware import HardwareInfo, ResourceProfileName
+from decepticon_fusion.hardware import HardwareInfo
 from decepticon_fusion.privacy import (
     DataClassification,
     EgressCategory,
@@ -28,7 +31,6 @@ from decepticon_fusion.privacy import (
     is_local_destination,
     normalize_http_origin,
 )
-
 
 LOCAL_PROVIDER_KINDS = frozenset(
     {"ollama", "local_ollama", "lm_studio", "llama_cpp", "openai_compatible", "self_hosted"}
@@ -62,14 +64,19 @@ class ProviderProfile:
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("provider name must not be empty")
-        if not 0 < self.timeout_seconds <= 300:
+        if not math.isfinite(self.timeout_seconds) or not 0 < self.timeout_seconds <= 300:
             raise ValueError("provider timeout must be greater than 0 and at most 300 seconds")
         if self.max_concurrent < 1:
             raise ValueError("provider concurrency must be at least 1")
-        if self.cost_per_1k_tokens_usd < 0:
+        if not math.isfinite(self.cost_per_1k_tokens_usd) or self.cost_per_1k_tokens_usd < 0:
             raise ValueError("provider token cost must not be negative")
-        if self.base_url is not None and normalize_http_origin(self.base_url) is None:
-            raise ValueError("provider base_url must be a valid HTTP(S) URL without credentials")
+        if self.base_url is not None:
+            if normalize_http_origin(self.base_url) is None or urlsplit(self.base_url).query:
+                raise ValueError(
+                    "provider base_url must be a valid HTTP(S) URL without credentials or query parameters"
+                )
+        else:
+            self.resolved_base_url()
 
     @property
     def is_local(self) -> bool:
@@ -86,8 +93,7 @@ class ProviderProfile:
             "lm_studio": "http://127.0.0.1:1234/v1",
             "llama_cpp": "http://127.0.0.1:8080/v1",
             "openai": "https://api.openai.com/v1",
-            "anthropic": "https://api.anthropic.com/v1",
-            "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "hosted": "https://api.openai.com/v1",
             "openrouter": "https://openrouter.ai/api/v1",
             "deepseek": "https://api.deepseek.com/v1",
         }
@@ -167,6 +173,31 @@ class FusionModelRouter:
         self._default_model: str | None = None
         self._usage: dict[str, TokenUsageStats] = {}
         self._active_requests: dict[str, int] = {}
+        self._state_lock = threading.RLock()
+        self._usage_sink: Callable[[dict[str, dict[str, Any]]], None] | None = None
+
+    def set_usage_sink(
+        self,
+        sink: Callable[[dict[str, dict[str, Any]]], None] | None,
+    ) -> None:
+        self._usage_sink = sink
+
+    def usage_snapshot(self) -> dict[str, dict[str, Any]]:
+        with self._state_lock:
+            return {name: asdict(stats) for name, stats in self._usage.items()}
+
+    def restore_usage(self, snapshot: dict[str, dict[str, Any]]) -> None:
+        restored: dict[str, TokenUsageStats] = {}
+        for name, raw in snapshot.items():
+            restored[name] = TokenUsageStats(
+                prompt_tokens=max(0, int(raw.get("prompt_tokens", 0))),
+                completion_tokens=max(0, int(raw.get("completion_tokens", 0))),
+                estimated_cost_usd=max(0.0, float(raw.get("estimated_cost_usd", 0.0))),
+                total_requests=max(0, int(raw.get("total_requests", 0))),
+                last_latency_ms=max(0.0, float(raw.get("last_latency_ms", 0.0))),
+            )
+        with self._state_lock:
+            self._usage = restored
 
     def register_profile(self, profile: ProviderProfile) -> None:
         self._profiles[profile.name] = profile
@@ -415,16 +446,18 @@ class FusionModelRouter:
         profile = self._profiles.get(profile_name)
         if profile is None or not profile.enabled:
             return False
-        current = self._active_requests.get(profile_name, 0)
-        if current >= profile.max_concurrent:
-            return False
-        self._active_requests[profile_name] = current + 1
-        return True
+        with self._state_lock:
+            current = self._active_requests.get(profile_name, 0)
+            if current >= profile.max_concurrent:
+                return False
+            self._active_requests[profile_name] = current + 1
+            return True
 
     def release_slot(self, profile_name: str) -> None:
-        current = self._active_requests.get(profile_name, 0)
-        if current > 0:
-            self._active_requests[profile_name] = current - 1
+        with self._state_lock:
+            current = self._active_requests.get(profile_name, 0)
+            if current > 0:
+                self._active_requests[profile_name] = current - 1
 
     def record_usage(
         self,
@@ -434,18 +467,30 @@ class FusionModelRouter:
         completion_tokens: int,
         latency_ms: float = 0.0,
     ) -> TokenUsageStats:
-        stats = self._usage.setdefault(profile_name, TokenUsageStats())
-        stats.prompt_tokens += prompt_tokens
-        stats.completion_tokens += completion_tokens
-        stats.total_requests += 1
-        stats.last_latency_ms = latency_ms
-        profile = self._profiles.get(profile_name)
-        rate = profile.cost_per_1k_tokens_usd if profile else 0.0
-        stats.estimated_cost_usd += ((prompt_tokens + completion_tokens) / 1000.0) * rate
-        return stats
+        with self._state_lock:
+            stats = self._usage.setdefault(profile_name, TokenUsageStats())
+            prompt_tokens = max(0, prompt_tokens)
+            completion_tokens = max(0, completion_tokens)
+            stats.prompt_tokens += prompt_tokens
+            stats.completion_tokens += completion_tokens
+            stats.total_requests += 1
+            stats.last_latency_ms = max(0.0, latency_ms)
+            profile = self._profiles.get(profile_name)
+            rate = profile.cost_per_1k_tokens_usd if profile else 0.0
+            stats.estimated_cost_usd += (
+                (prompt_tokens + completion_tokens) / 1000.0
+            ) * rate
+            snapshot = {name: asdict(value) for name, value in self._usage.items()}
+            sink = self._usage_sink
+            result = TokenUsageStats(**asdict(stats))
+            if sink is not None:
+                sink(snapshot)
+            return result
 
     def get_usage(self, profile_name: str) -> TokenUsageStats:
-        return self._usage.get(profile_name, TokenUsageStats())
+        with self._state_lock:
+            stats = self._usage.get(profile_name, TokenUsageStats())
+            return TokenUsageStats(**asdict(stats))
 
     @staticmethod
     def recommend_models(hw: HardwareInfo) -> list[dict[str, Any]]:

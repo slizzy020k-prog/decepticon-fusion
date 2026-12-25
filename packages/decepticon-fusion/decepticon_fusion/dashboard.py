@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import secrets
+from datetime import datetime, timezone
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from decepticon_fusion.backup import create_workspace_backup
 from decepticon_fusion.hardware import HardwareDetector
 from decepticon_fusion.model_routing import ProviderProfile
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.pentestagent_adapter import BUILTIN_PLAYBOOKS
-from decepticon_fusion.privacy import PrivacyMode, normalize_http_origin
+from decepticon_fusion.privacy import (
+    DataClassification,
+    PrivacyMode,
+    is_local_destination,
+    normalize_http_origin,
+)
 
 
 class CreateEngagementRequest(BaseModel):
@@ -28,11 +36,16 @@ class RegisterProviderRequest(BaseModel):
     name: str
     kind: str
     base_url: str | None = None
-    api_key_env: str | None = None
-    timeout_seconds: float = 60.0
-    max_concurrent: int = 1
-    cost_per_1k_tokens_usd: float = 0.0
+    api_key_env: str | None = Field(
+        default=None,
+        max_length=200,
+        pattern=r"^[A-Za-z_][A-Za-z0-9_]*$",
+    )
+    timeout_seconds: float = Field(default=60.0, gt=0, le=300)
+    max_concurrent: int = Field(default=1, ge=1, le=128)
+    cost_per_1k_tokens_usd: float = Field(default=0.0, ge=0)
     retention_note: str = ""
+    confirm_external_egress: bool = False
 
 
 class AssignRoleRequest(BaseModel):
@@ -41,12 +54,28 @@ class AssignRoleRequest(BaseModel):
     model_id: str
 
 
+class InferenceRequest(BaseModel):
+    provider_name: str = Field(min_length=1, max_length=120)
+    model_id: str = Field(min_length=1, max_length=240)
+    prompt: str = Field(min_length=1, max_length=100_000)
+    classification: DataClassification = DataClassification.INTERNAL
+    explicit_approval: bool = False
+    temperature: float = Field(default=0.2, ge=0, le=2)
+    max_tokens: int = Field(default=1024, ge=1, le=32768)
+    require_json: bool = False
+
+
 class PrivacyModeRequest(BaseModel):
     mode: PrivacyMode
     confirm_external_egress: bool = False
 
 
-_DASHBOARD_HTML = """<!DOCTYPE html>
+class ExternalDestinationRequest(BaseModel):
+    destination: str = Field(min_length=1)
+    confirm_external_egress: bool = False
+
+
+_DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -76,11 +105,16 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
   table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; }
-  input, select { background: #0d131b; border: 1px solid var(--border); color: var(--text); padding: 7px 10px; border-radius: 5px; font-size: 13px; }
+  input, select, textarea { background: #0d131b; border: 1px solid var(--border); color: var(--text); padding: 7px 10px; border-radius: 5px; font-size: 13px; }
+  textarea { box-sizing: border-box; width: 100%; min-height: 120px; resize: vertical; font-family: inherit; }
+  .field { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; }
+  .check-field { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+  .check-field input { padding: 0; }
   button.btn { background: #13283a; border: 1px solid var(--accent); color: var(--accent); padding: 7px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; }
   button.btn.danger { border-color: var(--danger); color: var(--danger); background: #2b1215; }
   pre { background: #0d131b; border: 1px solid var(--border); padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 12px; margin-top: 10px; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  #app-status { min-height: 1.3em; margin-bottom: 10px; color: var(--warn); font-size: 13px; }
 </style>
 </head>
 <body>
@@ -116,9 +150,33 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <h2>AI Models &amp; Providers</h2>
     <div class="card row">
       <input id="prov-name" placeholder="Provider name (e.g. local_ollama)">
-      <select id="prov-kind"><option value="ollama">ollama</option><option value="lm_studio">lm_studio</option><option value="llama_cpp">llama_cpp</option><option value="openai_compatible">openai_compatible</option><option value="openai">openai</option><option value="anthropic">anthropic</option></select>
+      <select id="prov-kind"><option value="ollama">ollama</option><option value="lm_studio">lm_studio</option><option value="llama_cpp">llama_cpp</option><option value="openai_compatible">openai_compatible</option><option value="openai">openai</option><option value="openrouter">openrouter</option><option value="deepseek">deepseek</option></select>
       <input id="prov-url" placeholder="Base URL (optional)">
+      <input id="prov-api-key-env" placeholder="Credential environment variable name">
+      <label class="field">Timeout seconds<input id="prov-timeout" type="number" min="1" max="300" value="60"></label>
+      <label class="field">Concurrent requests<input id="prov-concurrency" type="number" min="1" max="128" value="1"></label>
+      <label class="field">Cost per 1,000 tokens<input id="prov-cost" type="number" min="0" step="0.000001" value="0"></label>
       <button class="btn" id="add-provider">Add Provider</button>
+    </div>
+    <div class="card">
+      <div class="label">Inference test</div>
+      <p>Send an ordinary prompt to a configured provider. Model output is shown as text and is never executed.</p>
+      <div class="row">
+        <label class="field" for="infer-provider">Provider<select id="infer-provider"></select></label>
+        <label class="field" for="infer-model">Model ID<input id="infer-model" maxlength="240" placeholder="Enter an installed model ID"></label>
+        <label class="field" for="infer-classification">Prompt classification
+          <select id="infer-classification">
+            <option value="internal">INTERNAL</option><option value="public">PUBLIC</option>
+            <option value="sensitive">SENSITIVE</option><option value="restricted">RESTRICTED</option>
+          </select>
+        </label>
+      </div>
+      <label class="field" for="infer-prompt">Prompt<textarea id="infer-prompt" maxlength="100000" placeholder="Enter an ordinary prompt"></textarea></label>
+      <div class="row">
+        <label class="check-field"><input id="infer-json" type="checkbox"> Require structured JSON</label>
+        <button class="btn" id="run-inference">Run Inference</button>
+      </div>
+      <pre id="inference-result">Select a provider and enter a model ID and prompt.</pre>
     </div>
     <div class="card"><pre id="models-json">Loading...</pre></div>
   </section>
@@ -154,6 +212,24 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       <button class="btn" id="apply-privacy-mode">Apply Privacy Mode</button>
     </div>
     <div class="card"><pre id="privacy-json">Loading...</pre></div>
+    <div class="card">
+      <div class="label">Local workspace backup</div>
+      <p>Backups stay in this computer's workspace. Restoring creates a new or empty workspace and never overwrites existing data.</p>
+      <div class="row">
+        <button class="btn" id="create-backup">Create Backup</button>
+        <div id="backup-download"></div>
+      </div>
+      <pre id="backup-json">No backup created in this session.</pre>
+    </div>
+    <div class="card">
+      <div class="label">HYBRID approved HTTPS origins</div>
+      <p>HYBRID mode blocks every external origin until you explicitly approve it here or when adding an external provider.</p>
+      <div class="row">
+        <input id="approved-origin" placeholder="https://provider.example">
+        <button class="btn" id="approve-origin">Approve Origin</button>
+      </div>
+      <div id="approved-destinations"></div>
+    </div>
   </section>
 </main>
 <script nonce="__SCRIPT_NONCE__">
@@ -230,10 +306,13 @@ async function refreshAll() {
     });
     document.querySelector('#eng-table tbody').replaceChildren(...rows);
 
-    document.getElementById('models-json').textContent = JSON.stringify(await api('/api/models'), null, 2);
+    const models = await api('/api/models');
+    document.getElementById('models-json').textContent = JSON.stringify(models, null, 2);
+    renderInferenceProviders(models.providers || []);
     document.getElementById('agents-json').textContent = JSON.stringify(await api('/api/agents'), null, 2);
     const privacy = await api('/api/privacy');
     document.getElementById('privacy-json').textContent = JSON.stringify(privacy, null, 2);
+    renderApprovedDestinations(privacy.approved_external_destinations || []);
     if (currentEngId) {
       const id = encodeURIComponent(String(currentEngId));
       document.getElementById('assets-json').textContent = JSON.stringify(await api(`/api/assets/${id}`), null, 2);
@@ -244,6 +323,26 @@ async function refreshAll() {
   } catch (error) {
     showError(error);
   }
+}
+function renderInferenceProviders(providers) {
+  const select = document.getElementById('infer-provider');
+  const previous = select.value;
+  const options = providers.map(provider => {
+    const option = document.createElement('option');
+    option.value = provider.name;
+    option.textContent = `${provider.name} (${provider.is_local ? 'local' : 'external'})`;
+    return option;
+  });
+  if (!options.length) {
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = 'No providers configured';
+    empty.disabled = true;
+    empty.selected = true;
+    options.push(empty);
+  }
+  select.replaceChildren(...options);
+  if (providers.some(provider => provider.name === previous)) select.value = previous;
 }
 async function createEngagement() {
   const name = document.getElementById('eng-name').value.trim();
@@ -271,21 +370,88 @@ async function addProvider() {
   const name = document.getElementById('prov-name').value.trim();
   const kind = document.getElementById('prov-kind').value;
   const base_url = document.getElementById('prov-url').value.trim() || null;
+  const api_key_env = document.getElementById('prov-api-key-env').value.trim() || null;
+  const timeout_seconds = Number(document.getElementById('prov-timeout').value);
+  const max_concurrent = Number(document.getElementById('prov-concurrency').value);
+  const cost_per_1k_tokens_usd = Number(document.getElementById('prov-cost').value);
   if (!name) {
     showStatus('Enter a provider name.');
     return;
   }
+  const localKinds = ['ollama', 'local_ollama', 'lm_studio', 'llama_cpp'];
+  let externalProvider = !base_url && !localKinds.includes(kind);
+  if (base_url) {
+    try {
+      const hostname = new URL(base_url).hostname.toLowerCase();
+      externalProvider = !['localhost', '127.0.0.1', '[::1]'].includes(hostname)
+        && !/^127\./.test(hostname);
+    } catch (_) {
+      externalProvider = true;
+    }
+  }
+  const approveExternal = privacyMode === 'hybrid' && externalProvider;
+  if (approveExternal && !window.confirm('Approve this HTTPS origin for external model requests in HYBRID mode?')) return;
   try {
-    await api('/api/models/providers', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, kind, base_url})});
+    await api('/api/models/providers', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        name, kind, base_url, api_key_env, timeout_seconds, max_concurrent,
+        cost_per_1k_tokens_usd, confirm_external_egress: approveExternal
+      })
+    });
     await refreshAll();
     showStatus('Provider registered. Network access remains subject to the selected privacy mode.');
   } catch (error) { showError(error); }
 }
+async function runInference() {
+  const provider_name = document.getElementById('infer-provider').value;
+  const model_id = document.getElementById('infer-model').value.trim();
+  const prompt = document.getElementById('infer-prompt').value.trim();
+  const classification = document.getElementById('infer-classification').value;
+  if (!provider_name || !model_id || !prompt) {
+    showStatus('Select a provider and enter a model ID and prompt.');
+    return;
+  }
+  let explicit_approval = false;
+  if (classification === 'sensitive' || classification === 'restricted') {
+    if (!window.confirm(`Approve sending ${classification.toUpperCase()} prompt data to this provider?`)) return;
+    explicit_approval = true;
+  }
+  const button = document.getElementById('run-inference');
+  button.disabled = true;
+  try {
+    const result = await api('/api/models/infer', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        provider_name,
+        model_id,
+        prompt,
+        classification,
+        explicit_approval,
+        require_json: document.getElementById('infer-json').checked
+      })
+    });
+    document.getElementById('inference-result').textContent = JSON.stringify(result, null, 2);
+    await refreshAll();
+    showStatus('Inference completed; usage and latency were recorded locally.');
+  } catch (error) {
+    showError(error);
+  } finally {
+    button.disabled = false;
+  }
+}
 async function searchMemory() {
   const q = document.getElementById('mem-query').value.trim();
   if (!q) return;
+  if (!currentEngId) {
+    showStatus('Create or select an engagement before searching its memory.');
+    return;
+  }
   try {
-    document.getElementById('memory-json').textContent = JSON.stringify(await api('/api/memory/search?q=' + encodeURIComponent(q)), null, 2);
+    const params = new URLSearchParams({q, engagement_id: String(currentEngId)});
+    document.getElementById('memory-json').textContent = JSON.stringify(await api(`/api/memory/search?${params.toString()}`), null, 2);
     showStatus('');
   } catch (error) { showError(error); }
 }
@@ -293,6 +459,65 @@ async function pruneMemory() {
   try {
     document.getElementById('memory-json').textContent = JSON.stringify(await api('/api/memory/prune', {method:'POST'}), null, 2);
     showStatus('Expired memory entries were pruned.');
+  } catch (error) { showError(error); }
+}
+async function createBackup() {
+  try {
+    const backup = await api('/api/backups', {method:'POST'});
+    document.getElementById('backup-json').textContent = JSON.stringify(backup, null, 2);
+    const link = document.createElement('a');
+    link.href = `/api/backups/${encodeURIComponent(backup.file_name)}`;
+    link.download = backup.file_name;
+    link.textContent = 'Download local backup';
+    document.getElementById('backup-download').replaceChildren(link);
+    showStatus('Backup saved to the local workspace.');
+  } catch (error) { showError(error); }
+}
+function renderApprovedDestinations(destinations) {
+  const container = document.getElementById('approved-destinations');
+  const rows = destinations.map(origin => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.textContent = origin;
+    const revoke = document.createElement('button');
+    revoke.type = 'button';
+    revoke.className = 'btn danger';
+    revoke.textContent = 'Revoke';
+    revoke.addEventListener('click', () => revokeExternalOrigin(origin));
+    row.append(label, revoke);
+    return row;
+  });
+  container.replaceChildren(...rows);
+}
+async function approveExternalOrigin() {
+  const destination = document.getElementById('approved-origin').value.trim();
+  if (!destination) {
+    showStatus('Enter an HTTPS origin to approve.');
+    return;
+  }
+  if (!window.confirm(`Approve ${destination} for external requests in HYBRID mode?`)) return;
+  try {
+    const result = await api('/api/privacy/destinations/approve', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({destination, confirm_external_egress: true})
+    });
+    document.getElementById('approved-origin').value = '';
+    await refreshAll();
+    showStatus(`Approved ${result.approved}.`);
+  } catch (error) { showError(error); }
+}
+async function revokeExternalOrigin(destination) {
+  if (!window.confirm(`Revoke ${destination}? HYBRID mode will block it.`)) return;
+  try {
+    await api('/api/privacy/destinations/revoke', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({destination})
+    });
+    await refreshAll();
+    showStatus(`Revoked ${destination}.`);
   } catch (error) { showError(error); }
 }
 async function setPrivacyMode() {
@@ -316,8 +541,11 @@ async function setPrivacyMode() {
 document.querySelectorAll('.nav-btn').forEach(btn => btn.addEventListener('click', () => showPage(btn.dataset.page, btn)));
 document.getElementById('create-engagement').addEventListener('click', createEngagement);
 document.getElementById('add-provider').addEventListener('click', addProvider);
+document.getElementById('run-inference').addEventListener('click', runInference);
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);
+document.getElementById('create-backup').addEventListener('click', createBackup);
+document.getElementById('approve-origin').addEventListener('click', approveExternalOrigin);
 document.getElementById('apply-privacy-mode').addEventListener('click', setPrivacyMode);
 refreshAll();
 </script>
@@ -338,6 +566,12 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
 
     @app.middleware("http")
     async def protect_local_dashboard(request: Request, call_next: Any) -> Any:
+        host = request.headers.get("host", "")
+        if not is_local_destination(f"{request.url.scheme}://{host}"):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "dashboard requests must use a loopback host"},
+            )
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             origin = request.headers.get("origin")
             fetch_site = request.headers.get("sec-fetch-site", "").lower()
@@ -379,6 +613,10 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             "object-src 'none'"
         )
         return HTMLResponse(content=content, headers={"Content-Security-Policy": policy})
+
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response(status_code=204)
 
     @app.get("/api/overview")
     def overview() -> dict[str, Any]:
@@ -467,26 +705,63 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
 
     @app.post("/api/models/providers")
     def add_provider(req: RegisterProviderRequest) -> dict[str, Any]:
-        profile = ProviderProfile(
-            name=req.name,
-            kind=req.kind,
-            base_url=req.base_url,
-            api_key_env=req.api_key_env,
-            timeout_seconds=req.timeout_seconds,
-            max_concurrent=req.max_concurrent,
-            cost_per_1k_tokens_usd=req.cost_per_1k_tokens_usd,
-            retention_note=req.retention_note,
-        )
-        cp.model_router.register_profile(profile)
+        try:
+            profile = ProviderProfile(
+                name=req.name,
+                kind=req.kind,
+                base_url=req.base_url,
+                api_key_env=req.api_key_env,
+                timeout_seconds=req.timeout_seconds,
+                max_concurrent=req.max_concurrent,
+                cost_per_1k_tokens_usd=req.cost_per_1k_tokens_usd,
+                retention_note=req.retention_note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            cp.register_provider(
+                profile,
+                approve_external=req.confirm_external_egress,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"registered": profile.name, "health": cp.model_router.check_provider_health(profile.name)}
 
     @app.post("/api/models/providers/{provider_name}/test")
     def test_provider(provider_name: str) -> dict[str, Any]:
         return cp.model_router.check_provider_health(provider_name, probe_network=True)
 
+    @app.post("/api/models/infer")
+    def infer(req: InferenceRequest) -> dict[str, Any]:
+        try:
+            result = cp.model_router.infer(
+                profile_name=req.provider_name,
+                model_id=req.model_id,
+                prompt=req.prompt,
+                classification=req.classification,
+                explicit_approval=req.explicit_approval,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+                require_json=req.require_json,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"provider request failed ({type(exc).__name__})",
+            ) from exc
+        return result.model_dump(mode="json")
+
     @app.post("/api/models/assign")
     def assign_model(req: AssignRoleRequest) -> dict[str, Any]:
-        cp.model_router.assign_role_model(req.role, req.provider_name, req.model_id)
+        cp.assign_model(req.role, req.provider_name, req.model_id)
         return {"role_assignments": cp.model_router.get_role_assignments()}
 
     @app.get("/api/agents")
@@ -521,8 +796,14 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
         }
 
     @app.get("/api/memory/search")
-    def search_memory(q: str = Query(..., min_length=1), namespace: str | None = None) -> list[dict[str, Any]]:
-        hits = cp.memory.search(q, namespace=namespace)
+    def search_memory(
+        q: str = Query(..., min_length=1),
+        engagement_id: str = Query(..., min_length=1),
+        namespace: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if engagement_id not in cp.engagements:
+            raise HTTPException(status_code=404, detail="engagement not found")
+        hits = cp.memory.search(q, namespace=namespace, engagement_id=engagement_id)
         return [
             {
                 "memory_id": e.memory_id,
@@ -539,6 +820,37 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
     def prune_memory() -> dict[str, int]:
         return {"pruned": cp.memory.prune_expired()}
 
+    @app.post("/api/backups")
+    def create_backup() -> dict[str, str | int]:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        destination = cp.layout.backups / f"Fusion-{stamp}.zip"
+        try:
+            archive = create_workspace_backup(cp.workspace_dir, destination)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=500, detail=f"local backup failed: {exc}") from exc
+        return {"file_name": archive.name, "bytes": archive.stat().st_size}
+
+    @app.get("/api/backups/{filename}")
+    def download_backup(filename: str) -> FileResponse:
+        if (
+            not filename.endswith(".zip")
+            or Path(filename).name != filename
+            or PureWindowsPath(filename).name != filename
+        ):
+            raise HTTPException(status_code=404, detail="backup not found")
+        archive = cp.layout.backups / filename
+        if (
+            archive.is_symlink()
+            or archive.resolve().parent != cp.layout.backups.resolve()
+            or not archive.is_file()
+        ):
+            raise HTTPException(status_code=404, detail="backup not found")
+        return FileResponse(
+            archive,
+            media_type="application/zip",
+            filename=filename,
+        )
+
     @app.get("/api/reports/{engagement_id}")
     def get_reports(engagement_id: str) -> dict[str, str]:
         if engagement_id not in cp.engagements:
@@ -554,7 +866,29 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             "resource_profile": cp.governor.profile.model_dump(mode="json"),
             "egress_audit_count": len(cp.egress.audit_log),
             "recent_egress_audit": [e.model_dump(mode="json") for e in cp.egress.audit_log[-20:]],
+            "approved_external_destinations": cp.egress.list_approved_external_destinations(),
         }
+
+    @app.post("/api/privacy/destinations/approve")
+    def approve_destination(req: ExternalDestinationRequest) -> dict[str, str]:
+        if not req.confirm_external_egress:
+            raise HTTPException(
+                status_code=409,
+                detail="confirm external egress before approving this destination",
+            )
+        try:
+            approved = cp.approve_external_destination(req.destination)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"approved": approved}
+
+    @app.post("/api/privacy/destinations/revoke")
+    def revoke_destination(req: ExternalDestinationRequest) -> dict[str, Any]:
+        try:
+            revoked = cp.revoke_external_destination(req.destination)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"destination": req.destination, "revoked": revoked}
 
     @app.post("/api/privacy/mode")
     def set_privacy_mode(req: PrivacyModeRequest) -> dict[str, str]:

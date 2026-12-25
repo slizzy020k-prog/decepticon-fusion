@@ -1,57 +1,89 @@
-# Decepticon Fusion — Deployment, Installation & Operations Guide
+# Decepticon Fusion — Local Installation & Operations
 
-## 1. Windows 11 (Native Python)
+Replit is only a development environment. The Fusion runtime, dashboard, databases, backups, and model requests run on the operator's computer. There is no Replit hosting dependency and no cloud AI provider is configured by default.
+
+## Windows 11 setup
+
+Install Python 3.13 and `uv` 0.13.14 or newer, then run from the repository root:
 
 ```powershell
-# From repository root (Decepticon/)
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e packages/decepticon-core -e packages/decepticon-fusion fastapi uvicorn psutil pydantic pytest
-python packages/decepticon/decepticon/cli/fusion.py status
-python packages/decepticon/decepticon/cli/fusion.py serve --host 127.0.0.1 --port 8765
+uv python install 3.13
+.\scripts\setup-fusion-windows.ps1
 ```
 
-Or use the Windows launcher:
+The setup script installs only the Fusion package, its local dependencies, and the workspace's `decepticon-core`. It does not install model weights or start optional services.
+
+Start the dashboard:
+
 ```powershell
 .\scripts\fusion-launch.ps1 -Port 8765
 ```
 
-## 2. Windows 11 with WSL2
+The launcher binds to `127.0.0.1` and opens the system browser. Use `-NoBrowser` to print the URL without opening it, or `-Workspace` to select a different data directory. If the browser cannot open, the CLI prints the local URL. The CLI rejects non-loopback binds; remote access is not currently supported.
 
-Requires Windows "Virtual Machine Platform" / Hyper-V enabled in BIOS and Windows Features.
+The default workspace is `%LOCALAPPDATA%\DecepticonFusion`. The runtime creates separate `config`, `databases`, `engagements`, `evidence`, `reports`, `logs`, `backups`, `cache`, and `temp` directories. Control-plane and semantic-memory state live under `databases`; evidence remains under `evidence`. Runtime output is written to the console. Older root-level `control_plane.db` and `memory.db` files are copied with SQLite's online backup API into `databases` on first startup; the old files are retained.
 
-```bash
-wsl -d Ubuntu-24.04
-uv python install 3.13
-uv sync --all-packages
-uv run python packages/decepticon/decepticon/cli/fusion.py serve --host 127.0.0.1 --port 8765
+The dashboard starts in `LOCAL_ONLY`. It blocks non-loopback HTTP requests, never follows provider redirects to another origin, and does not silently fail over to cloud inference. `HYBRID` requires an explicit origin approval for each external HTTPS destination; provider registration and approval actions require confirmation. `CLOUD` requires a separate confirmation in the dashboard. Local model software and model weights must be installed separately.
+
+The **AI Models** page can send an ordinary prompt to a configured provider. It displays the response as text and never executes model output. Structured JSON can be requested, and token totals, estimated cost, request count, and latency summaries are saved in the local control-plane database.
+
+Provider setup accepts a credential environment-variable name, timeout, concurrency limit, and optional per-token cost estimate. It never accepts or stores credential values. Define any needed credential in the Windows user environment before launching Fusion.
+
+## CLI
+
+The installed `decepticon-fusion` command runs without importing the broader Decepticon framework package:
+
+```powershell
+uv run --locked --project packages/decepticon-fusion decepticon-fusion status
+uv run --locked --project packages/decepticon-fusion decepticon-fusion serve --host 127.0.0.1 --port 8765
+uv run --locked --project packages/decepticon-fusion decepticon-fusion backup
 ```
 
-## 3. Ubuntu / Linux
+`serve` can open the browser with `--open-browser`. CLI commands accept `--workspace` before their subcommand; the default uses the OS user-data directory.
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-uv python install 3.13
-uv sync --all-packages
-uv run pytest packages/decepticon-core/tests/test_fusion_contracts.py packages/decepticon/tests/unit/test_fusion_integration.py packages/decepticon/tests/unit/test_fusion_phase2.py
+## Backup and restore
+
+The dashboard's **Create Backup** action writes a workspace archive locally and provides a download link. The CLI can also create an archive at a chosen location:
+
+```powershell
+uv run --locked --project packages/decepticon-fusion decepticon-fusion --workspace "$env:LOCALAPPDATA\DecepticonFusion" backup --output "$env:USERPROFILE\Documents\Fusion-backup.zip"
 ```
 
-## 4. Docker Compose (Optional Specialist Profiles)
+Restore validates archive paths and SQLite integrity, then writes only to a new or empty destination. It never overwrites an existing non-empty workspace:
+
+```powershell
+uv run --locked --project packages/decepticon-fusion decepticon-fusion restore --archive "$env:USERPROFILE\Documents\Fusion-backup.zip" --destination "$env:LOCALAPPDATA\DecepticonFusion-restored"
+uv run --locked --project packages/decepticon-fusion decepticon-fusion --workspace "$env:LOCALAPPDATA\DecepticonFusion-restored" status
+```
+
+The archive includes SQLite Online Backup API snapshots and other workspace files, excludes prior backup archives, and rejects symlinks. Restore rejects traversal paths, symlinks, case-colliding paths, and archives larger than 10 GiB uncompressed by default. Keep backup files in a location protected by the operator's Windows account.
+
+## One-folder Windows package
+
+Build only on native Windows 11:
+
+```powershell
+.\scripts\build-fusion-windows.ps1
+```
+
+The output goes to `generated-artifacts\fusion-windows\DecepticonFusion\`. The build does not bundle model weights, Docker Desktop, or GPU drivers. `.github/workflows/fusion-windows-build.yml` provides an opt-in `workflow_dispatch` Windows build; it does not run on pushes. The executable has not been built or verified on native Windows from this Replit session.
+
+## Local regression tests
+
+The focused test suite uses synthetic data and loopback HTTP only; it does not download models or contact cloud providers:
+
+```powershell
+uv run --locked --project packages/decepticon-fusion --with pytest --with pytest-asyncio --with httpx python -m pytest packages/decepticon-core/tests/test_fusion_contracts.py packages/decepticon/tests/unit/test_fusion_integration.py packages/decepticon/tests/unit/test_fusion_phase2.py -q
+```
+
+## Optional services
+
+The main Fusion runtime starts without Docker, Qdrant, ARTEX, or Shannon. Operators who intentionally need those optional services can use the existing Compose profiles:
 
 ```bash
-# Local Ollama + Qdrant only:
 docker compose -f docker-compose.yml -f docker-compose.fusion.yml --profile ollama --profile qdrant up -d
-
-# Add ARTEX or Shannon specialist workers on demand:
 docker compose -f docker-compose.yml -f docker-compose.fusion.yml --profile artex up -d
 docker compose -f docker-compose.yml -f docker-compose.fusion.yml --profile shannon up -d
 ```
 
-## 5. Backup & Restore
-
-All persistent Fusion state resides in the workspace directory (default `.decepticon-fusion/`):
-- `control_plane.db` (engagements, manifests, audit events)
-- `memory.db` (semantic memory & reflections)
-- `evidence/evidence.db` and `evidence/blobs/` (content-addressed SHA-256 evidence)
-
-Back up by stopping active runs and archiving the workspace directory; restore by extracting the archive and pointing `--workspace` to the restored path.
+For WSL2/Linux development, use Python 3.13 and `uv` 0.13.14 or newer. The Windows package itself must still be built and tested on Windows.

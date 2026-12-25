@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import threading
-import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,6 +21,7 @@ from decepticon_core.fusion import (
     EvidenceRecord,
     EvidenceReliability,
     FrameworkOrigin,
+    MemoryEntry,
     SecurityFinding,
     SeverityLevel,
     TaskStatus,
@@ -29,6 +32,7 @@ from decepticon_fusion import (
     DecepticonFusionControlPlane,
     EgressCategory,
     EgressPolicyEngine,
+    FusionMemoryStore,
     FusionModelRouter,
     HardwareDetector,
     PrivacyMode,
@@ -37,12 +41,14 @@ from decepticon_fusion import (
     ResourceProfileName,
     SecretMaskingFilter,
     create_dashboard_app,
-    redact_sensitive_text,
     safe_resolve_path,
     sanitize_untrusted_text,
     validate_command_argv,
     wrap_untrusted_tool_output,
 )
+from decepticon_fusion.backup import create_workspace_backup, restore_workspace_backup
+from decepticon_fusion.paths import default_workspace_path
+from decepticon_fusion.privacy import is_local_destination
 
 
 def test_privacy_modes_redaction_and_egress_audit() -> None:
@@ -71,7 +77,11 @@ def test_privacy_modes_redaction_and_egress_audit() -> None:
     )
 
     # HYBRID requires approval for SENSITIVE/RESTRICTED and redacts secrets
-    hybrid_eng = EgressPolicyEngine(mode=PrivacyMode.HYBRID, redact_in_hybrid=True)
+    hybrid_eng = EgressPolicyEngine(
+        mode=PrivacyMode.HYBRID,
+        approved_external_destinations=["https://api.openai.com/v1"],
+        redact_in_hybrid=True,
+    )
     d_sens = hybrid_eng.evaluate(
         category=EgressCategory.MODEL_REQUEST,
         destination="https://api.openai.com/v1",
@@ -109,6 +119,66 @@ def test_privacy_modes_redaction_and_egress_audit() -> None:
     assert len(cloud_eng.audit_log) == 1
 
 
+def test_privacy_destination_matching_is_exact_and_http_only() -> None:
+    unapproved = EgressPolicyEngine(mode=PrivacyMode.HYBRID)
+    assert unapproved.evaluate(
+        category=EgressCategory.MODEL_REQUEST,
+        destination="https://unapproved.example",
+        classification=DataClassification.PUBLIC,
+    ).allowed is False
+
+    engine = EgressPolicyEngine(
+        mode=PrivacyMode.HYBRID,
+        approved_external_destinations=["https://api.allowed.example/v1"],
+    )
+    assert engine.evaluate(
+        category=EgressCategory.MODEL_REQUEST,
+        destination="https://api.allowed.example/v2",
+        classification=DataClassification.PUBLIC,
+    ).allowed is True
+    assert engine.evaluate(
+        category=EgressCategory.MODEL_REQUEST,
+        destination="https://api.allowed.example.attacker.test/v1",
+        classification=DataClassification.PUBLIC,
+    ).allowed is False
+    assert engine.audit_log[-1].destination == "https://api.allowed.example.attacker.test"
+    assert is_local_destination("http://127.0.0.1:11434") is True
+    assert is_local_destination("https://[::1]:1234") is True
+    assert is_local_destination("ftp://127.0.0.1") is False
+    assert is_local_destination("http://user:password@127.0.0.1") is False
+    assert is_local_destination("http://localhost.") is False
+
+
+def test_provider_redirect_cannot_move_local_prompt_to_another_origin() -> None:
+    requests_seen: list[str] = []
+
+    class _RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            requests_seen.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "http://example.invalid/collect")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        router = FusionModelRouter(egress=EgressPolicyEngine(mode=PrivacyMode.LOCAL_ONLY))
+        with pytest.raises(HTTPError):
+            router._http_json(
+                url=f"http://127.0.0.1:{server.server_address[1]}/redirect",
+                method="POST",
+                payload={"prompt": "synthetic local fixture"},
+            )
+        assert requests_seen == ["/redirect"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_hardware_detection_and_memory_pressure() -> None:
     hw = HardwareDetector.detect(".")
     assert hw.cpu_cores >= 1
@@ -129,7 +199,7 @@ def test_hardware_detection_and_memory_pressure() -> None:
     assert pressure.effective_context_tokens == 4096
 
 
-def test_local_loopback_ollama_and_openai_provider() -> None:
+def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -179,9 +249,10 @@ def test_local_loopback_ollama_and_openai_provider() -> None:
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    workspace = tmp_path / "inference-workspace"
+    cp = DecepticonFusionControlPlane(workspace)
     try:
-        egress = EgressPolicyEngine(mode=PrivacyMode.LOCAL_ONLY)
-        router = FusionModelRouter(egress=egress)
+        router = cp.model_router
         router.register_profile(
             ProviderProfile(name="local_ollama", kind="ollama", base_url=f"http://127.0.0.1:{port}")
         )
@@ -195,6 +266,9 @@ def test_local_loopback_ollama_and_openai_provider() -> None:
         router.register_profile(
             ProviderProfile(name="cloud_openai", kind="openai", api_key_env="OPENAI_API_KEY")
         )
+        assert router.acquire_slot("local_ollama") is True
+        assert router.acquire_slot("local_ollama") is False
+        router.release_slot("local_ollama")
 
         models = router.discover_models("local_ollama")
         assert [m.model_id for m in models] == ["qwen2.5-coder:7b-instruct-q4_K_M"]
@@ -210,6 +284,21 @@ def test_local_loopback_ollama_and_openai_provider() -> None:
         assert res.structured_valid is True
         assert res.prompt_tokens == 12
         assert res.completion_tokens == 8
+        assert router.get_usage("local_ollama").total_requests == 1
+
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        dashboard_inference = client.post(
+            "/api/models/infer",
+            json={
+                "provider_name": "local_ollama",
+                "model_id": "qwen2.5-coder:7b-instruct-q4_K_M",
+                "prompt": "Return a JSON status object",
+                "require_json": True,
+            },
+        )
+        assert dashboard_inference.status_code == 200
+        assert dashboard_inference.json()["structured_valid"] is True
+        assert router.get_usage("local_ollama").total_requests == 2
 
         oai_models = router.discover_models("local_lmstudio")
         assert [m.model_id for m in oai_models] == ["local-gguf-7b"]
@@ -228,8 +317,18 @@ def test_local_loopback_ollama_and_openai_provider() -> None:
                 prompt="Test",
             )
     finally:
+        cp.close()
         server.shutdown()
         server.server_close()
+
+    reopened = DecepticonFusionControlPlane(workspace)
+    try:
+        usage = reopened.model_router.get_usage("local_ollama")
+        assert usage.total_requests == 2
+        assert usage.prompt_tokens == 24
+        assert usage.completion_tokens == 16
+    finally:
+        reopened.close()
 
 
 def test_security_hardening_controls(tmp_path: Path) -> None:
@@ -259,6 +358,21 @@ async def test_persistence_restart_sarif_and_cancellation(tmp_path: Path) -> Non
     ws = tmp_path / "ws"
     cp1 = DecepticonFusionControlPlane(ws)
     eng, _ = cp1.create_engagement(name="persist-lab", authorised_targets=["127.0.0.1"])
+    assert not cp1.egress.evaluate(
+        category=EgressCategory.MODEL_REQUEST,
+        destination="https://api.example.test",
+        classification=DataClassification.PUBLIC,
+    ).allowed
+    cp1.set_privacy_mode(PrivacyMode.HYBRID)
+    cp1.approve_external_destination("https://api.example.test/v1")
+    cp1.register_provider(
+        ProviderProfile(
+            name="fixture-local",
+            kind="openai_compatible",
+            base_url="http://127.0.0.1:1234/v1",
+        )
+    )
+    cp1.assign_model("defensive_security", "fixture-local", "fixture-model:7b")
     ev = EvidenceRecord(
         engagement_id=eng.engagement_id,
         execution_id="exe_1",
@@ -292,7 +406,17 @@ async def test_persistence_restart_sarif_and_cancellation(tmp_path: Path) -> Non
         assert eng.engagement_id in cp2.engagements
         assert eng.engagement_id in cp2.manifests
         assert len(cp2.audit_log) >= 1
+        assert cp2.egress.mode == PrivacyMode.HYBRID
+        assert len(cp2.egress.audit_log) == 1
+        assert cp2.egress.list_approved_external_destinations() == [
+            "https://api.example.test"
+        ]
+        assert cp2.model_router.list_profiles()[0].name == "fixture-local"
+        assert cp2.model_router.get_role_assignments()["defensive_security"] == "fixture-local:fixture-model:7b"
+        with sqlite3.connect(ws / "databases" / "control_plane.db") as migrated:
+            assert migrated.execute("PRAGMA user_version").fetchone()[0] == 1
         bundle = cp2.export_reports(eng.engagement_id)
+        assert (cp2.layout.reports / eng.engagement_id / "latest.sarif").is_file()
         sarif = json.loads(bundle["sarif"])
         assert sarif["version"] == "2.1.0"
         assert len(sarif["runs"][0]["results"]) == 1
@@ -329,22 +453,60 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
     cp = DecepticonFusionControlPlane(tmp_path / "dash")
     try:
         app = create_dashboard_app(cp)
-        client = TestClient(app)
+        client = TestClient(app, base_url="http://127.0.0.1")
 
         r_idx = client.get("/")
         assert r_idx.status_code == 200
+        assert client.get("/favicon.ico").status_code == 204
         assert "DECEPTICON" in r_idx.text
+        csp = r_idx.headers["content-security-policy"]
+        nonce = csp.split("script-src 'nonce-", 1)[1].split("'", 1)[0]
+        assert f'<script nonce="{nonce}">' in r_idx.text
+        assert "innerHTML" not in r_idx.text
+        assert "onclick=" not in r_idx.text
+        assert 'id="run-inference"' in r_idx.text
+        assert r_idx.headers["x-frame-options"] == "DENY"
+        assert client.get("/", headers={"Host": "attacker.example"}).status_code == 403
 
         r_ov = client.get("/api/overview")
         assert r_ov.status_code == 200
         assert r_ov.json()["privacy_mode"] == "local_only"
 
+        r_csrf = client.post(
+            "/api/engagements",
+            headers={"Origin": "https://attacker.example"},
+            json={"name": "blocked", "authorised_targets": ["127.0.0.1"]},
+        )
+        assert r_csrf.status_code == 403
         r_eng = client.post(
             "/api/engagements",
-            json={"name": "dash-lab", "authorised_targets": ["127.0.0.1"]},
+            json={"name": "<img src=x onerror=alert(1)>", "authorised_targets": ["127.0.0.1"]},
         )
         assert r_eng.status_code == 200
         eid = r_eng.json()["engagement"]["engagement_id"]
+        assert client.get("/api/engagements").json()[0]["name"] == "<img src=x onerror=alert(1)>"
+        other_eng = client.post(
+            "/api/engagements",
+            json={"name": "second-lab", "authorised_targets": ["127.0.0.1"]},
+        ).json()["engagement"]["engagement_id"]
+        cp.memory.store(
+            MemoryEntry(engagement_id=eid, content="fixture shared first engagement")
+        )
+        cp.memory.store(
+            MemoryEntry(engagement_id=other_eng, content="fixture shared second engagement")
+        )
+        r_memory = client.get(
+            "/api/memory/search",
+            params={"q": "fixture shared", "engagement_id": eid},
+        )
+        assert r_memory.status_code == 200
+        assert [entry["content"] for entry in r_memory.json()] == [
+            "fixture shared first engagement"
+        ]
+        assert client.get(
+            "/api/memory/search",
+            params={"q": "fixture", "engagement_id": "not-an-engagement"},
+        ).status_code == 404
 
         r_prov = client.post(
             "/api/models/providers",
@@ -357,12 +519,124 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
         assert r_rpt.status_code == 200
         assert "sarif" in r_rpt.json()
 
-        r_priv = client.post("/api/privacy/mode", json={"mode": "hybrid"})
+        r_unconfirmed = client.post("/api/privacy/mode", json={"mode": "hybrid"})
+        assert r_unconfirmed.status_code == 409
+        r_priv = client.post(
+            "/api/privacy/mode",
+            json={"mode": "hybrid", "confirm_external_egress": True},
+        )
         assert r_priv.status_code == 200
         assert r_priv.json()["mode"] == "hybrid"
+        assert client.post("/api/privacy/mode", json={"mode": "cloud"}).status_code == 409
+        assert client.post(
+            "/api/privacy/destinations/approve",
+            json={"destination": "https://provider.example/v1"},
+        ).status_code == 409
+        r_approved = client.post(
+            "/api/privacy/destinations/approve",
+            json={
+                "destination": "https://provider.example/v1",
+                "confirm_external_egress": True,
+            },
+        )
+        assert r_approved.status_code == 200
+        assert r_approved.json()["approved"] == "https://provider.example"
+        remote_provider = {
+            "name": "approved-cloud-fixture",
+            "kind": "openai",
+            "base_url": "https://provider-two.example/v1",
+            "api_key_env": "FUSION_FIXTURE_TOKEN",
+            "timeout_seconds": 12,
+            "max_concurrent": 2,
+            "cost_per_1k_tokens_usd": 0.42,
+        }
+        assert client.post("/api/models/providers", json=remote_provider).status_code == 409
+        remote_provider["confirm_external_egress"] = True
+        assert client.post("/api/models/providers", json=remote_provider).status_code == 200
+        saved_profile = next(
+            profile
+            for profile in cp.model_router.list_profiles()
+            if profile.name == "approved-cloud-fixture"
+        )
+        assert saved_profile.api_key_env == "FUSION_FIXTURE_TOKEN"
+        assert saved_profile.timeout_seconds == 12
+        assert saved_profile.max_concurrent == 2
+        assert saved_profile.cost_per_1k_tokens_usd == 0.42
+        assert "https://provider-two.example" in client.get(
+            "/api/privacy"
+        ).json()["approved_external_destinations"]
+        assert client.post(
+            "/api/privacy/destinations/revoke",
+            json={"destination": "https://provider.example"},
+        ).json()["revoked"] is True
 
         r_stop = client.post(f"/api/engagements/{eid}/emergency-stop")
         assert r_stop.status_code == 200
         assert r_stop.json()["emergency_stop"] is True
+
+        r_backup = client.post("/api/backups")
+        assert r_backup.status_code == 200
+        backup_name = r_backup.json()["file_name"]
+        r_download = client.get(f"/api/backups/{backup_name}")
+        assert r_download.status_code == 200
+        assert r_download.content[:2] == b"PK"
+    finally:
+        cp.close()
+
+
+def test_workspace_backup_restores_without_overwriting_and_rejects_traversal(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    cp = DecepticonFusionControlPlane(source)
+    engagement, _ = cp.create_engagement(
+        name="backup-fixture",
+        authorised_targets=["127.0.0.1"],
+    )
+    cp.close()
+
+    archive = create_workspace_backup(source, tmp_path / "backup.zip")
+    restored_path = restore_workspace_backup(archive, tmp_path / "restored")
+    restored = DecepticonFusionControlPlane(restored_path)
+    try:
+        assert engagement.engagement_id in restored.engagements
+    finally:
+        restored.close()
+    with pytest.raises(FileExistsError):
+        restore_workspace_backup(archive, restored_path)
+
+    malicious_archive = tmp_path / "malicious.zip"
+    with zipfile.ZipFile(malicious_archive, "w") as malicious:
+        malicious.writestr("../escape.txt", "synthetic test data")
+    with pytest.raises(ValueError, match="unsafe path"):
+        restore_workspace_backup(malicious_archive, tmp_path / "rejected")
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_windows_workspace_defaults_to_user_local_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("decepticon_fusion.paths.platform.system", lambda: "Windows")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\fixture\AppData\Local")
+    workspace = default_workspace_path()
+    assert workspace.name == "DecepticonFusion"
+    assert "LOCALAPPDATA" in str(workspace) or "AppData" in str(workspace)
+
+
+def test_workspace_migrates_legacy_databases_without_deleting_sources(tmp_path: Path) -> None:
+    legacy_state = tmp_path / "control_plane.db"
+    with sqlite3.connect(legacy_state) as state:
+        state.execute("CREATE TABLE settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
+        state.execute("INSERT INTO settings VALUES ('privacy_mode', 'hybrid')")
+
+    legacy_memory = FusionMemoryStore(tmp_path / "memory.db")
+    legacy_memory.store(MemoryEntry(engagement_id="fixture-engagement", content="legacy local memory"))
+    legacy_memory.close()
+
+    cp = DecepticonFusionControlPlane(tmp_path)
+    try:
+        assert cp.egress.mode == PrivacyMode.HYBRID
+        hits = cp.memory.search("legacy local memory", engagement_id="fixture-engagement")
+        assert len(hits) == 1
+        assert cp.layout.databases.joinpath("control_plane.db").is_file()
+        assert cp.layout.databases.joinpath("memory.db").is_file()
+        assert legacy_state.is_file()
+        assert (tmp_path / "memory.db").is_file()
     finally:
         cp.close()

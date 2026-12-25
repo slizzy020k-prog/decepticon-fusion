@@ -1,43 +1,60 @@
 # AI Handover — Decepticon Fusion
 
-## 1. Repository & Branch State
+## Repository and workflow
 
-- **Primary Repo**: `https://github.com/slizzy020k-prog/decepticon-fusion`
-- **Upstream Clones (read-only reference)**: `c:\Users\kambo\Code\decepticon-fusion\upstream\{shadowclaw,pentestagent,ARTEX,shannon}`
-- **Active Branch**: `main`
-- **Phase 3 Baseline**: `1effdd910dc1279acbbdc902f0a70eabd3271e0c`
-- **Development Workflow**: Work, test, and commit directly on `main`; do not create feature/task branches or pull requests.
-- **Push Target**: Push only verified fast-forward commits to `slizzy020k-prog/decepticon-fusion` `main`.
-- **Original Upstream**: `BitterSecurity/Decepticon` is read-only. Never push to it.
-- **History Safety**: Never force-push or rewrite history. If target `main` has diverged, stop and report before pushing.
-- **Replit Role**: Development and testing only. The finished application must run locally on Windows without Replit hosting, subscriptions, or cloud services.
-- **Key Fusion Commits**:
-  - `ef121a3`: Phase 1 shared contracts, adapters, CLI, and licensing baseline
-  - `b40f5a0`: Phase 2 privacy, hardware profiles, local AI, hardening, SARIF, and dashboard
+- Working repository: `slizzy020k-prog/decepticon-fusion`.
+- Phase 3 starts from baseline `1effdd910dc1279acbbdc902f0a70eabd3271e0c`.
+- Use `main` for all development. Do not create branches, worktrees, or pull requests.
+- Push only verified fast-forward commits to the Fusion repository's `main`.
+- `BitterSecurity/Decepticon` is read-only. Never push there, force-push, or rewrite history.
+- Replit is for development and verification. The application must run on Windows 11 without Replit hosting, subscriptions, or cloud services.
+- The complete user-provided Phase 3 brief is retained as ignored, Replit-local context at `.local/project-context/phase-3-local-first-brief.md`; it is not part of repository clones.
 
-## 2. Critical Architectural Rules
+## Architecture and safety constraints
 
-1. **Decepticon owns orchestration**: Never create a second top-level planner or replace Decepticon's `MachineEnforcement` / `LLMModelMapping` contracts.
-2. **`decepticon-core` purity**: `packages/decepticon-core` MUST remain free of `langchain`, `langgraph`, `deepagents`, `httpx`, `fastapi`, and `uvicorn` (enforced by Ruff `TID251`).
-3. **Why `packages/decepticon-fusion` exists**: `packages/decepticon/decepticon/__init__.py` executes `_boot.run()`, which imports `deepagents`. Keeping runtime-independent Fusion adapters in `packages/decepticon-fusion/decepticon_fusion/` (with a thin re-export in `packages/decepticon/decepticon/fusion/__init__.py`) allows the Fusion layer and dashboard to run and pass tests even when `deepagents` is not installed.
-4. **AGPL-3.0 Isolation**: `ARTEX` and `shannon` are AGPL-3.0. Do NOT copy their Go/TypeScript source into `decepticon-core` or `decepticon-fusion`. They are isolated via `docker-compose.fusion.yml` profiles (`artex`, `shannon`).
-5. **Privacy & Fail-Closed Scope**: `EgressPolicyEngine` defaults to `PrivacyMode.LOCAL_ONLY`. `EngagementScopeManifest` defaults to `active_capabilities_enabled=False` and `authorised_targets=[]` (fail-closed).
+1. Decepticon owns orchestration and its existing `MachineEnforcement` and `LLMModelMapping` contracts.
+2. Keep `packages/decepticon-core` independent of FastAPI, HTTP clients, LangChain, LangGraph, and DeepAgents. The Fusion runtime and dashboard live in `packages/decepticon-fusion`.
+3. Keep AGPL-3.0 ARTEX and Shannon implementations isolated; do not copy their source into the core or Fusion runtime.
+4. Privacy defaults to `LOCAL_ONLY`; engagement scope defaults fail-closed.
+5. Dashboard binding and request hosts are loopback-only. Cross-origin writes are rejected. External destinations require HTTPS; HYBRID mode also requires an explicitly approved origin.
+6. Use synthetic fixtures and loopback-only requests for routine testing. Do not run tests against third-party targets.
 
-## 3. Verified vs Blocked in Current Host Environment
+## Implemented local-first behavior
 
-- **Host**: Windows 11, 12 CPUs, 15.79 GB RAM, NVIDIA GeForce RTX 3050 (6144 MiB VRAM), Python 3.14.2.
-- **Verified (15/15 tests passing)**:
-  ```powershell
-  $env:PYTHONPATH = "packages/decepticon-core;packages/decepticon-fusion"
-  python -m pytest packages/decepticon-core/tests/test_fusion_contracts.py packages/decepticon/tests/unit/test_fusion_integration.py packages/decepticon/tests/unit/test_fusion_phase2.py -v
-  ```
-- **Environmental Blockers on Current Host**:
-  - `WSL2` / Docker Linux containers: blocked by `HCS_E_HYPERV_NOT_INSTALLED` (Virtual Machine Platform / Hyper-V disabled).
-  - `deepagents` / `langgraph` / `uv` / `python3.13` / `ollama` / `gh`: not installed on Windows PATH.
+- A real local FastAPI dashboard and CLI, launched by `decepticon-fusion`, with a prompt-test form wired to the active provider.
+- Local-compatible model endpoints, configurable timeouts/concurrency, same-origin-only redirects, structured JSON checks, local inference testing, and no automatic model downloads.
+- OS user-data workspace: `%LOCALAPPDATA%\DecepticonFusion` on Windows, with persistent SQLite state, memory, settings, audit records, reports, evidence, and backups.
+- Additive schema versioning and safe migration of legacy root-level SQLite databases; legacy source files are retained.
+- Provider token totals, estimated cost, request count, and latency summaries persist locally across restarts.
+- Atomic local ZIP backups using SQLite snapshots; restore requires a new or empty destination and checks archive paths, size limits, and database integrity.
+- Windows setup, launcher, and one-folder PyInstaller build scripts. The Windows build workflow is manual-only and does not run on pushes.
 
-## 4. Recommended Next Tasks for the Next Agent
+## Local commands
 
-1. Once Hyper-V / Virtual Machine Platform is enabled, run `docker compose -f docker-compose.yml -f docker-compose.fusion.yml --profile ollama --profile qdrant up -d` and verify live Ollama inference through `FusionModelRouter.discover_models` and `infer`.
-2. Build and smoke-test `artex-worker` and `shannon-worker` containers against an intentionally vulnerable local lab target (e.g. DVWA/Juice Shop) on `127.0.0.1`.
-3. Install `uv` + Python 3.13 in WSL2/Linux (`uv sync --all-packages`) and run the full upstream `decepticon` test suite alongside the Fusion suite.
-4. Port `decepticon_core.fusion` contracts into `runtime/quantum-agent` when aligning with `GOAL.md`.
+From the repository root on Windows:
+
+```powershell
+.\scripts\setup-fusion-windows.ps1
+.\scripts\fusion-launch.ps1
+.\scripts\build-fusion-windows.ps1
+```
+
+The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `restore`, and `serve`. Backups are local data; do not commit workspace databases, model weights, or build outputs.
+
+## Verification and limitations
+
+- Linux development environment, Python 3.13: 20 Fusion contract/integration/regression tests passed, including local provider discovery, structured inference, dashboard inference, and usage persistence after restart.
+- Ruff passed for the changed Fusion modules and tests; Python compilation and `git diff --check` passed.
+- The lockfile passes `uv lock --check` on the documented minimum supported `uv` 0.13.14.
+- Local dashboard startup and key API routes were checked on loopback. Host-rebinding and cross-origin write requests returned 403; the dashboard returned a CSP nonce and the favicon returned 204.
+- TestClient currently emits a Starlette deprecation warning because its compatibility adapter uses `httpx`; the tests still pass.
+- Native Windows setup, packaging, and launch have not been run in this Linux environment. The Windows scripts and manual workflow are implemented but await a Windows 11 smoke test.
+- No live local model was installed or downloaded. Streaming/cancellable provider responses, advanced model capability detection, and the full monorepo test suite remain unverified.
+- The dashboard has no account login; keep it loopback-only.
+
+## Remaining verification
+
+1. On Windows 11, run setup, launch, backup/restore, and the one-folder build from a clean checkout.
+2. Test a supported local inference server on loopback without downloading model weights as part of routine development.
+3. Add streamed/cancellable provider responses and richer model capability detection.
+4. Run broader repository tests after the focused Fusion checks.

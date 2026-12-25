@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import StrEnum
-from typing import Any, Callable
+from typing import Callable
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
@@ -100,9 +100,13 @@ def normalize_http_origin(url_or_host: str) -> tuple[str, str, int] | None:
 
 
 def _audit_destination(destination: str) -> str:
+    return canonical_http_origin(destination) or "[invalid-destination]"
+
+
+def canonical_http_origin(destination: str) -> str | None:
     origin = normalize_http_origin(destination)
     if origin is None:
-        return "[invalid-destination]"
+        return None
     scheme, host, port = origin
     host_text = f"[{host}]" if ":" in host else host
     default_port = 443 if scheme == "https" else 80
@@ -163,8 +167,8 @@ class EgressPolicyEngine:
         self.approved_external_destinations: set[tuple[str, str, int]] = set()
         for destination in approved_external_destinations or []:
             origin = normalize_http_origin(destination)
-            if origin is None:
-                raise ValueError(f"invalid approved HTTP(S) destination: {destination!r}")
+            if origin is None or origin[0] != "https" or is_local_destination(destination):
+                raise ValueError(f"invalid external HTTPS destination: {destination!r}")
             self.approved_external_destinations.add(origin)
         self.redact_in_hybrid = redact_in_hybrid
         self.audit_log: list[EgressAuditEntry] = []
@@ -184,7 +188,29 @@ class EgressPolicyEngine:
         explicit_approval: bool = False,
         retention_note: str = "",
     ) -> EgressDecision:
+        destination_origin = normalize_http_origin(destination)
+        if destination_origin is None:
+            return self._record(
+                category,
+                destination,
+                classification,
+                allowed=False,
+                reason="destination must be a valid HTTP(S) URL without embedded credentials",
+                bytes_estimate=bytes_estimate,
+                retention_note=retention_note,
+            )
+
         local = is_local_destination(destination)
+        if not local and destination_origin[0] != "https":
+            return self._record(
+                category,
+                destination,
+                classification,
+                allowed=False,
+                reason="external egress requires HTTPS",
+                bytes_estimate=bytes_estimate,
+                retention_note=retention_note,
+            )
 
         if category in {EgressCategory.TELEMETRY, EgressCategory.CRASH_REPORT} and not local:
             if self.mode == PrivacyMode.LOCAL_ONLY or (
@@ -236,8 +262,7 @@ class EgressPolicyEngine:
                     bytes_estimate=bytes_estimate,
                     retention_note=retention_note,
                 )
-            destination_origin = normalize_http_origin(destination)
-            if self.approved_external_destinations and destination_origin not in self.approved_external_destinations:
+            if destination_origin not in self.approved_external_destinations:
                 return self._record(
                     category,
                     destination,
@@ -324,3 +349,31 @@ class EgressPolicyEngine:
             requires_approval=requires_approval,
             redacted=redacted,
         )
+
+    def approve_external_destination(self, destination: str) -> str:
+        """Add one explicit HTTPS origin to the HYBRID allowlist."""
+        origin = normalize_http_origin(destination)
+        if origin is None or origin[0] != "https" or is_local_destination(destination):
+            raise ValueError("approval requires a valid non-loopback HTTPS destination")
+        self.approved_external_destinations.add(origin)
+        return canonical_http_origin(destination) or ""
+
+    def revoke_external_destination(self, destination: str) -> bool:
+        """Remove one HTTP(S) origin from the HYBRID allowlist."""
+        origin = normalize_http_origin(destination)
+        if origin is None:
+            raise ValueError("destination must be a valid HTTP(S) origin")
+        if origin not in self.approved_external_destinations:
+            return False
+        self.approved_external_destinations.remove(origin)
+        return True
+
+    def list_approved_external_destinations(self) -> list[str]:
+        """Return canonical origins without paths, queries, or credentials."""
+        formatted: list[str] = []
+        for scheme, host, port in sorted(self.approved_external_destinations):
+            host_text = f"[{host}]" if ":" in host else host
+            default_port = 443 if scheme == "https" else 80
+            suffix = "" if port == default_port else f":{port}"
+            formatted.append(f"{scheme}://{host_text}{suffix}")
+        return formatted

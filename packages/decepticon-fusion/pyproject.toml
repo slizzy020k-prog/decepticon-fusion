@@ -5,6 +5,17 @@ description = "Decepticon Fusion adapters (ShadowClaw, PentestAgent, ARTEX, Shan
 requires-python = ">=3.13"
 dependencies = [
     "decepticon-core",
+    "fastapi>=0.115.0,<1",
+    "psutil>=6.0.0,<8",
+    "uvicorn>=0.30.0,<1",
+]
+
+[project.scripts]
+decepticon-fusion = "decepticon_fusion.cli:main"
+
+[project.optional-dependencies]
+packaging = [
+    "pyinstaller>=6.10.0,<7",
 ]
 
 [build-system]

@@ -128,6 +128,7 @@ benchmark/cybergym/
 .entire/
 .omx/
 .env.bak.*
+/generated-artifacts/
 benchmark/results/XBEN-*-24/run-loop*.log
 
 # Git worktrees

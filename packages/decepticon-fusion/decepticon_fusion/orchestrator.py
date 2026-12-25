@@ -7,8 +7,12 @@ hardware resource governance, persistent SQLite state, audit log, and reporting.
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
+import tempfile
 import threading
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +30,15 @@ from decepticon_core.fusion.contracts import (
 from decepticon_core.fusion.graphs import AssetExplorationGraph
 from decepticon_core.fusion.scope import EngagementScopeManifest
 from decepticon_fusion.artex_adapter import FusionEvidenceStore
-from decepticon_fusion.hardware import HardwareDetector, HardwareInfo, ResourceGovernor, ResourceProfileName
+from decepticon_fusion.hardware import (
+    HardwareDetector,
+    HardwareInfo,
+    ResourceGovernor,
+    ResourceProfileName,
+)
 from decepticon_fusion.memory import FusionMemoryStore
-from decepticon_fusion.model_routing import FusionModelRouter
+from decepticon_fusion.model_routing import FusionModelRouter, ProviderProfile
+from decepticon_fusion.paths import ensure_workspace_layout
 from decepticon_fusion.pentestagent_adapter import ControlledWorkerPool
 from decepticon_fusion.privacy import EgressAuditEntry, EgressPolicyEngine, PrivacyMode
 from decepticon_fusion.recovery import AdaptiveRecoveryEngine
@@ -46,8 +56,8 @@ class DecepticonFusionControlPlane:
         privacy_mode: PrivacyMode = PrivacyMode.LOCAL_ONLY,
         resource_profile: ResourceProfileName | None = None,
     ) -> None:
-        self.workspace_dir = Path(workspace_dir)
-        self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        self.layout = ensure_workspace_layout(workspace_dir)
+        self.workspace_dir = self.layout.root
         self.hardware: HardwareInfo = HardwareDetector.detect(str(self.workspace_dir))
         chosen_profile = resource_profile or self.hardware.recommended_profile
         self.governor = ResourceGovernor(chosen_profile)
@@ -56,17 +66,17 @@ class DecepticonFusionControlPlane:
 
         self.agents = CapabilityAgentRegistry()
         self.catalogue = CanonicalToolCatalogue()
-        self.memory = FusionMemoryStore(self.workspace_dir / "memory.db")
+        self.memory = FusionMemoryStore(self.layout.databases / "memory.db")
         self.reflection = ReflectionEngine(self.memory)
         self.recovery = AdaptiveRecoveryEngine(self.catalogue)
-        self.evidence = FusionEvidenceStore(self.workspace_dir / "evidence")
+        self.evidence = FusionEvidenceStore(self.layout.evidence)
         self.model_router = FusionModelRouter(egress=self.egress)
         self.worker_pool = ControlledWorkerPool(
             max_concurrent=self.governor.profile.max_workers,
         )
 
         self._state_conn = sqlite3.connect(
-            str(self.workspace_dir / "control_plane.db"),
+            str(self.layout.databases / "control_plane.db"),
             check_same_thread=False,
         )
         self._init_state_tables()
@@ -77,8 +87,14 @@ class DecepticonFusionControlPlane:
         self.graphs: dict[str, AssetExplorationGraph] = {}
         self.audit_log: list[AuditEvent] = []
         self._load_persisted_state()
+        self.model_router.set_usage_sink(self._persist_model_usage)
 
     def _init_state_tables(self) -> None:
+        version_row = self._state_conn.execute("PRAGMA user_version").fetchone()
+        schema_version = int(version_row[0]) if version_row else 0
+        if schema_version > 1:
+            raise RuntimeError(f"workspace schema {schema_version} is newer than this application")
+
         self._state_conn.execute(
             "CREATE TABLE IF NOT EXISTS engagements (engagement_id TEXT PRIMARY KEY, record_json TEXT NOT NULL)"
         )
@@ -94,6 +110,8 @@ class DecepticonFusionControlPlane:
         self._state_conn.execute(
             "CREATE TABLE IF NOT EXISTS settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)"
         )
+        if schema_version < 1:
+            self._state_conn.execute("PRAGMA user_version = 1")
         self._state_conn.commit()
 
     def _load_persisted_state(self) -> None:
@@ -118,6 +136,37 @@ class DecepticonFusionControlPlane:
         ).fetchone()
         if mode_row is not None:
             self.egress.mode = PrivacyMode(mode_row[0])
+        approved_row = self._state_conn.execute(
+            "SELECT setting_value FROM settings WHERE setting_key = ?",
+            ("approved_external_destinations",),
+        ).fetchone()
+        if approved_row is not None:
+            for destination in json.loads(approved_row[0]):
+                self.egress.approve_external_destination(destination)
+        profile_row = self._state_conn.execute(
+            "SELECT setting_value FROM settings WHERE setting_key = ?",
+            ("provider_profiles",),
+        ).fetchone()
+        if profile_row is not None:
+            for profile_data in json.loads(profile_row[0]):
+                self.model_router.register_profile(ProviderProfile(**profile_data))
+        assignment_row = self._state_conn.execute(
+            "SELECT setting_value FROM settings WHERE setting_key = ?",
+            ("role_assignments",),
+        ).fetchone()
+        if assignment_row is not None:
+            assignments = json.loads(assignment_row[0])
+            for role, assigned in assignments.items():
+                provider_name, separator, model_id = assigned.partition(":")
+                if not separator or not provider_name or not model_id:
+                    raise RuntimeError(f"invalid persisted model assignment for role {role!r}")
+                self.model_router.assign_role_model(role, provider_name, model_id)
+        usage_row = self._state_conn.execute(
+            "SELECT setting_value FROM settings WHERE setting_key = ?",
+            ("provider_usage",),
+        ).fetchone()
+        if usage_row is not None:
+            self.model_router.restore_usage(json.loads(usage_row[0]))
 
     def _persist_engagement(self, eng: EngagementRecord, manifest: EngagementScopeManifest) -> None:
         with self._state_lock:
@@ -148,6 +197,14 @@ class DecepticonFusionControlPlane:
             )
             self._state_conn.commit()
 
+    def _persist_model_usage(self, snapshot: dict[str, dict[str, Any]]) -> None:
+        with self._state_lock:
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                ("provider_usage", json.dumps(snapshot)),
+            )
+            self._state_conn.commit()
+
     def set_privacy_mode(self, mode: PrivacyMode) -> None:
         """Persist the operator-selected egress mode before applying it."""
         with self._state_lock:
@@ -157,6 +214,68 @@ class DecepticonFusionControlPlane:
             )
             self._state_conn.commit()
             self.egress.mode = mode
+
+    def register_provider(
+        self,
+        profile: ProviderProfile,
+        *,
+        approve_external: bool = False,
+    ) -> None:
+        """Register and persist provider configuration without storing secret values."""
+        with self._state_lock:
+            if not profile.is_local and self.egress.mode == PrivacyMode.HYBRID:
+                if not approve_external:
+                    raise PermissionError(
+                        "confirm this external provider before approving it in HYBRID mode"
+                    )
+                self.approve_external_destination(profile.resolved_base_url())
+            self.model_router.register_profile(profile)
+            profiles = [asdict(item) for item in self.model_router.list_profiles()]
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                ("provider_profiles", json.dumps(profiles)),
+            )
+            self._state_conn.commit()
+
+    def approve_external_destination(self, destination: str) -> str:
+        """Approve and persist one external origin for HYBRID mode."""
+        with self._state_lock:
+            origin = self.egress.approve_external_destination(destination)
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                (
+                    "approved_external_destinations",
+                    json.dumps(self.egress.list_approved_external_destinations()),
+                ),
+            )
+            self._state_conn.commit()
+            return origin
+
+    def revoke_external_destination(self, destination: str) -> bool:
+        """Revoke and persist one approved external origin."""
+        with self._state_lock:
+            removed = self.egress.revoke_external_destination(destination)
+            if removed:
+                self._state_conn.execute(
+                    "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                    (
+                        "approved_external_destinations",
+                        json.dumps(self.egress.list_approved_external_destinations()),
+                    ),
+                )
+                self._state_conn.commit()
+            return removed
+
+    def assign_model(self, role: str, provider_name: str, model_id: str) -> None:
+        """Assign and persist a model role using provider configuration only."""
+        with self._state_lock:
+            self.model_router.assign_role_model(role, provider_name, model_id)
+            assignments = self.model_router.get_role_assignments()
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                ("role_assignments", json.dumps(assignments)),
+            )
+            self._state_conn.commit()
 
     def create_engagement(
         self,
@@ -302,7 +421,36 @@ class DecepticonFusionControlPlane:
                 rec = self.evidence.get_evidence(eid)
                 if rec is not None:
                     ev_map[eid] = rec
-        return export_report_bundle(report=report, findings=findings, evidence_map=ev_map)
+        bundle = export_report_bundle(report=report, findings=findings, evidence_map=ev_map)
+        report_dir = self.layout.reports / engagement_id
+        report_dir.mkdir(parents=True, exist_ok=True)
+        suffixes = {"markdown": "md", "json": "json", "sarif": "sarif"}
+        for report_format, content in bundle.items():
+            suffix = suffixes.get(report_format)
+            if suffix is None:
+                continue
+            destination = report_dir / f"latest.{suffix}"
+            temporary_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=report_dir,
+                    prefix=f".{destination.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as temporary:
+                    temporary_path = Path(temporary.name)
+                    temporary.write(content)
+                    temporary.flush()
+                    os.fsync(temporary.fileno())
+                if temporary_path is None:
+                    raise RuntimeError("temporary report file was not created")
+                os.replace(temporary_path, destination)
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
+        return bundle
 
     def close(self) -> None:
         self.memory.close()

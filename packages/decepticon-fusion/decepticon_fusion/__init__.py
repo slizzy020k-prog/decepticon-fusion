@@ -1,11 +1,18 @@
 """Decepticon Fusion runtime adapters and unified control plane."""
 
 from decepticon_fusion.artex_adapter import ArtexServiceAdapter, FusionEvidenceStore
+from decepticon_fusion.backup import create_workspace_backup, restore_workspace_backup
 from decepticon_fusion.dashboard import create_dashboard_app
-from decepticon_fusion.hardware import HardwareDetector, HardwareInfo, ResourceGovernor, ResourceProfileName
+from decepticon_fusion.hardware import (
+    HardwareDetector,
+    HardwareInfo,
+    ResourceGovernor,
+    ResourceProfileName,
+)
 from decepticon_fusion.memory import FusionMemoryStore
 from decepticon_fusion.model_routing import FusionModelRouter, ModelDescriptor, ProviderProfile
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
+from decepticon_fusion.paths import default_workspace_path, ensure_workspace_layout
 from decepticon_fusion.pentestagent_adapter import (
     BUILTIN_PLAYBOOKS,
     ControlledWorkerPool,
@@ -18,6 +25,8 @@ from decepticon_fusion.privacy import (
     EgressCategory,
     EgressPolicyEngine,
     PrivacyMode,
+    canonical_http_origin,
+    normalize_http_origin,
     redact_sensitive_text,
 )
 from decepticon_fusion.recovery import AdaptiveRecoveryEngine, RecoveryDecision
@@ -59,10 +68,16 @@ __all__ = [
     "SecretMaskingFilter",
     "ShannonWorkerAdapter",
     "build_sarif",
+    "canonical_http_origin",
+    "create_workspace_backup",
     "create_dashboard_app",
+    "default_workspace_path",
+    "ensure_workspace_layout",
     "export_report_bundle",
     "redact_sensitive_text",
     "register_pentestagent_mcp_config",
+    "normalize_http_origin",
+    "restore_workspace_backup",
     "safe_resolve_path",
     "sanitize_untrusted_text",
     "validate_command_argv",
