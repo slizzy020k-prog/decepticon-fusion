@@ -52,6 +52,7 @@ class AssignRoleRequest(BaseModel):
     role: str
     provider_name: str
     model_id: str
+    context_tokens: int = Field(ge=1, le=32768)
 
 
 class InferenceRequest(BaseModel):
@@ -159,6 +160,22 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       <button class="btn" id="add-provider">Add Provider</button>
     </div>
     <div class="card">
+      <div class="label">Installed models and task roles</div>
+      <p>Discovery contacts only the local provider you select. Model capabilities and limits come from provider metadata when available.</p>
+      <div class="row">
+        <label class="field" for="discover-provider">Configured local provider<select id="discover-provider"></select></label>
+        <button class="btn" id="discover-models">Discover installed models</button>
+      </div>
+      <div class="row">
+        <label class="field" for="assignment-role">Task role<select id="assignment-role"></select></label>
+        <label class="field" for="assignment-model">Discovered model<select id="assignment-model"></select></label>
+        <label class="field" for="assignment-context">Context tokens<input id="assignment-context" type="number" min="1" step="1"></label>
+        <button class="btn" id="assign-model">Save role assignment</button>
+      </div>
+      <p id="role-assignment-status" role="status"></p>
+      <div id="discovered-model-details"></div>
+    </div>
+    <div class="card">
       <div class="label">Inference test</div>
       <p>Send an ordinary prompt to a configured provider. Model output is shown as text and is never executed.</p>
       <div class="row">
@@ -235,6 +252,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <script nonce="__SCRIPT_NONCE__">
 let currentEngId = null;
 let privacyMode = 'local_only';
+let modelCatalogData = null;
 const statusNode = document.getElementById('app-status');
 function showStatus(message) {
   statusNode.textContent = message;
@@ -307,8 +325,10 @@ async function refreshAll() {
     document.querySelector('#eng-table tbody').replaceChildren(...rows);
 
     const models = await api('/api/models');
+    modelCatalogData = models;
     document.getElementById('models-json').textContent = JSON.stringify(models, null, 2);
     renderInferenceProviders(models.providers || []);
+    renderModelConfiguration(models);
     document.getElementById('agents-json').textContent = JSON.stringify(await api('/api/agents'), null, 2);
     const privacy = await api('/api/privacy');
     document.getElementById('privacy-json').textContent = JSON.stringify(privacy, null, 2);
@@ -343,6 +363,166 @@ function renderInferenceProviders(providers) {
   }
   select.replaceChildren(...options);
   if (providers.some(provider => provider.name === previous)) select.value = previous;
+}
+function renderModelConfiguration(models) {
+  const discoverSelect = document.getElementById('discover-provider');
+  const previousProvider = discoverSelect.value;
+  const localProviders = (models.providers || []).filter(provider => provider.is_local && provider.enabled);
+  const providerOptions = localProviders.map(provider => {
+    const option = document.createElement('option');
+    option.value = provider.name;
+    option.textContent = `${provider.name} (${provider.kind})`;
+    return option;
+  });
+  if (!providerOptions.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'Add a local provider first';
+    option.disabled = true;
+    option.selected = true;
+    providerOptions.push(option);
+  }
+  discoverSelect.replaceChildren(...providerOptions);
+  if (localProviders.some(provider => provider.name === previousProvider)) discoverSelect.value = previousProvider;
+  document.getElementById('discover-models').disabled = !localProviders.length;
+
+  const roleSelect = document.getElementById('assignment-role');
+  const previousRole = roleSelect.value;
+  const roleOptions = (models.task_roles || []).map(role => {
+    const option = document.createElement('option');
+    option.value = role;
+    option.textContent = role.replaceAll('_', ' ');
+    return option;
+  });
+  roleSelect.replaceChildren(...roleOptions);
+  if ((models.task_roles || []).includes(previousRole)) {
+    roleSelect.value = previousRole;
+  } else {
+    const savedRole = (models.task_roles || []).find(role => Object.hasOwn(models.role_assignments || {}, role));
+    if (savedRole) roleSelect.value = savedRole;
+  }
+
+  const modelSelect = document.getElementById('assignment-model');
+  const previousModel = modelSelect.value;
+  const modelOptions = (models.models || []).map(model => {
+    const option = document.createElement('option');
+    option.value = `${model.provider_name}:${model.model_id}`;
+    option.textContent = `${model.provider_name} — ${model.model_id}`;
+    return option;
+  });
+  if (!modelOptions.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'Discover models first';
+    option.disabled = true;
+    option.selected = true;
+    modelOptions.push(option);
+  }
+  modelSelect.replaceChildren(...modelOptions);
+  const assignedModel = (models.role_assignments || {})[roleSelect.value] || previousModel;
+  if ((models.models || []).some(model => `${model.provider_name}:${model.model_id}` === assignedModel)) {
+    modelSelect.value = assignedModel;
+  } else if ((models.models || []).some(model => `${model.provider_name}:${model.model_id}` === previousModel)) {
+    modelSelect.value = previousModel;
+  }
+  renderModelDetails(models.models || []);
+  updateAssignmentContext();
+}
+function renderModelDetails(models) {
+  const container = document.getElementById('discovered-model-details');
+  const table = document.createElement('table');
+  const head = document.createElement('thead');
+  const header = document.createElement('tr');
+  for (const title of ['Provider', 'Model', 'Context window', 'Capabilities', 'Tools', 'Structured output']) {
+    const cell = document.createElement('th');
+    cell.textContent = title;
+    header.appendChild(cell);
+  }
+  head.appendChild(header);
+  const body = document.createElement('tbody');
+  for (const model of models) {
+    const row = document.createElement('tr');
+    const values = [
+      model.provider_name,
+      model.model_id,
+      model.context_window ? model.context_window.toLocaleString() : 'Not reported',
+      (model.capabilities || []).join(', ') || 'Not reported',
+      model.supports_tools === null ? 'Not reported' : (model.supports_tools ? 'Yes' : 'No'),
+      model.supports_structured_output === null ? 'Not reported' : (model.supports_structured_output ? 'Yes' : 'No')
+    ];
+    for (const value of values) {
+      const cell = document.createElement('td');
+      cell.textContent = String(value ?? 'Not reported');
+      row.appendChild(cell);
+    }
+    body.appendChild(row);
+  }
+  table.append(head, body);
+  container.replaceChildren(table);
+}
+function selectedAssignmentModel() {
+  if (!modelCatalogData) return null;
+  const key = document.getElementById('assignment-model').value;
+  return (modelCatalogData.models || []).find(model => `${model.provider_name}:${model.model_id}` === key) || null;
+}
+function updateAssignmentContext() {
+  if (!modelCatalogData) return;
+  const role = document.getElementById('assignment-role').value;
+  const model = selectedAssignmentModel();
+  const input = document.getElementById('assignment-context');
+  const limits = modelCatalogData.context_limits || {};
+  const profileMax = Number(limits.max_context_tokens || 1);
+  const maximum = Math.max(1, Math.min(profileMax, model && model.context_window ? model.context_window : profileMax));
+  input.max = String(maximum);
+  const saved = Number((modelCatalogData.role_context_tokens || {})[role] || limits.default_context_tokens || 1);
+  const initial = Math.min(maximum, Math.max(1, saved));
+  input.value = String(initial);
+  const assignment = (modelCatalogData.role_assignments || {})[role];
+  document.getElementById('role-assignment-status').textContent = assignment
+    ? `Saved assignment: ${assignment} · ${saved.toLocaleString()} context tokens`
+    : 'No model assigned to this role yet.';
+}
+function selectAssignedRoleModel() {
+  if (!modelCatalogData) return;
+  const role = document.getElementById('assignment-role').value;
+  const assigned = (modelCatalogData.role_assignments || {})[role];
+  if ((modelCatalogData.models || []).some(model => `${model.provider_name}:${model.model_id}` === assigned)) {
+    document.getElementById('assignment-model').value = assigned;
+  }
+  updateAssignmentContext();
+}
+async function discoverModels() {
+  const providerName = document.getElementById('discover-provider').value;
+  if (!providerName) {
+    showStatus('Add and select a configured local provider first.');
+    return;
+  }
+  const button = document.getElementById('discover-models');
+  button.disabled = true;
+  try {
+    const result = await api(`/api/models/providers/${encodeURIComponent(providerName)}/discover`, {method:'POST'});
+    await refreshAll();
+    showStatus(`Discovered ${result.models.length} model(s) from ${providerName}.`);
+  } catch (error) { showError(error); }
+  finally { button.disabled = false; }
+}
+async function assignModel() {
+  const model = selectedAssignmentModel();
+  const role = document.getElementById('assignment-role').value;
+  const context_tokens = Number(document.getElementById('assignment-context').value);
+  if (!model || !role || !Number.isInteger(context_tokens) || context_tokens < 1) {
+    showStatus('Discover a model, choose a task role, and enter a valid context size.');
+    return;
+  }
+  try {
+    await api('/api/models/assign', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({role, provider_name: model.provider_name, model_id: model.model_id, context_tokens})
+    });
+    await refreshAll();
+    showStatus(`Saved ${model.model_id} for ${role} with ${context_tokens} context tokens.`);
+  } catch (error) { showError(error); }
 }
 async function createEngagement() {
   const name = document.getElementById('eng-name').value.trim();
@@ -541,6 +721,10 @@ async function setPrivacyMode() {
 document.querySelectorAll('.nav-btn').forEach(btn => btn.addEventListener('click', () => showPage(btn.dataset.page, btn)));
 document.getElementById('create-engagement').addEventListener('click', createEngagement);
 document.getElementById('add-provider').addEventListener('click', addProvider);
+document.getElementById('discover-models').addEventListener('click', discoverModels);
+document.getElementById('assignment-role').addEventListener('change', selectAssignedRoleModel);
+document.getElementById('assignment-model').addEventListener('change', updateAssignmentContext);
+document.getElementById('assign-model').addEventListener('click', assignModel);
 document.getElementById('run-inference').addEventListener('click', runInference);
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);
@@ -700,6 +884,13 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             "providers": providers,
             "models": [m.model_dump(mode="json") for m in cp.model_router.list_models()],
             "role_assignments": cp.model_router.get_role_assignments(),
+            "role_context_tokens": cp.model_router.get_role_context_tokens(),
+            "task_roles": list(cp.model_router.TASK_ROLES),
+            "context_limits": {
+                "resource_profile": cp.governor.profile.name.value,
+                "default_context_tokens": cp.governor.profile.default_context_tokens,
+                "max_context_tokens": cp.governor.profile.max_context_tokens,
+            },
             "recommendations": cp.model_router.recommend_models(cp.hardware),
         }
 
@@ -728,6 +919,32 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"registered": profile.name, "health": cp.model_router.check_provider_health(profile.name)}
+
+    @app.post("/api/models/providers/{provider_name}/discover")
+    def discover_provider_models(provider_name: str) -> dict[str, Any]:
+        profile = next(
+            (item for item in cp.model_router.list_profiles() if item.name == provider_name),
+            None,
+        )
+        if profile is None:
+            raise HTTPException(status_code=404, detail="provider not found")
+        if not profile.enabled:
+            raise HTTPException(status_code=409, detail="provider is disabled")
+        if not profile.is_local:
+            raise HTTPException(
+                status_code=409,
+                detail="dashboard discovery is limited to explicitly configured local providers",
+            )
+        try:
+            models = cp.model_router.discover_models(provider_name)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"provider discovery failed ({type(exc).__name__})",
+            ) from exc
+        return {"provider_name": provider_name, "models": [m.model_dump(mode="json") for m in models]}
 
     @app.post("/api/models/providers/{provider_name}/test")
     def test_provider(provider_name: str) -> dict[str, Any]:
@@ -761,8 +978,39 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
 
     @app.post("/api/models/assign")
     def assign_model(req: AssignRoleRequest) -> dict[str, Any]:
-        cp.assign_model(req.role, req.provider_name, req.model_id)
-        return {"role_assignments": cp.model_router.get_role_assignments()}
+        if req.role not in cp.model_router.TASK_ROLES:
+            raise HTTPException(status_code=422, detail="unsupported task role")
+        descriptor = next(
+            (
+                model
+                for model in cp.model_router.list_models()
+                if model.provider_name == req.provider_name and model.model_id == req.model_id
+            ),
+            None,
+        )
+        if descriptor is None:
+            raise HTTPException(status_code=422, detail="select a model discovered from a configured provider")
+        max_context = cp.governor.profile.max_context_tokens
+        if descriptor.context_window is not None:
+            max_context = min(max_context, descriptor.context_window)
+        if req.context_tokens > max_context:
+            raise HTTPException(
+                status_code=422,
+                detail=f"context_tokens must not exceed {max_context} for this model and resource profile",
+            )
+        try:
+            cp.assign_model(
+                req.role,
+                req.provider_name,
+                req.model_id,
+                context_tokens=req.context_tokens,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "role_assignments": cp.model_router.get_role_assignments(),
+            "role_context_tokens": cp.model_router.get_role_context_tokens(),
+        }
 
     @app.get("/api/agents")
     def get_agents() -> dict[str, Any]:

@@ -584,6 +584,168 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
         cp.close()
 
 
+def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp_path: Path) -> None:
+    requests_seen: list[str] = []
+
+    class _ModelHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            requests_seen.append(f"GET {self.path}")
+            if self.path != "/api/tags":
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = json.dumps(
+                {
+                    "models": [
+                        {"name": "fixture-model:7b", "size": 1234},
+                        {"name": "small-context:3b", "size": 567},
+                    ]
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:  # noqa: N802
+            requests_seen.append(f"POST {self.path}")
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            model = payload.get("model")
+            if self.path != "/api/show" or model not in {"fixture-model:7b", "small-context:3b"}:
+                self.send_response(404)
+                self.end_headers()
+                return
+            context_window = 16384 if model == "fixture-model:7b" else 2048
+            body = json.dumps(
+                {
+                    "capabilities": ["completion", "tools", "json"],
+                    "model_info": {"llama.context_length": context_window},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ModelHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    workspace = tmp_path / "dashboard-model-selection"
+    cp = DecepticonFusionControlPlane(workspace, resource_profile=ResourceProfileName.LITE)
+    try:
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        page = client.get("/")
+        assert page.status_code == 200
+        assert 'id="discover-models"' in page.text
+        assert 'id="assignment-role"' in page.text
+        assert 'id="assignment-context"' in page.text
+
+        registered = client.post(
+            "/api/models/providers",
+            json={
+                "name": "loopback-fixture",
+                "kind": "ollama",
+                "base_url": f"http://127.0.0.1:{server.server_address[1]}",
+            },
+        )
+        assert registered.status_code == 200
+        assert requests_seen == []
+        initial_models = client.get("/api/models").json()
+        assert initial_models["models"] == []
+        assert initial_models["context_limits"] == {
+            "resource_profile": "lite",
+            "default_context_tokens": 4096,
+            "max_context_tokens": 8192,
+        }
+
+        discovery = client.post("/api/models/providers/loopback-fixture/discover")
+        assert discovery.status_code == 200
+        discovered = discovery.json()["models"]
+        assert len(discovered) == 2
+        large_model = next(model for model in discovered if model["model_id"] == "fixture-model:7b")
+        small_model = next(model for model in discovered if model["model_id"] == "small-context:3b")
+        assert large_model["context_window"] == 16384
+        assert large_model["capabilities"] == ["completion", "tools", "json"]
+        assert large_model["supports_tools"] is True
+        assert large_model["supports_structured_output"] is True
+        assert small_model["context_window"] == 2048
+        assert requests_seen == [
+            "GET /api/tags",
+            "POST /api/show",
+            "POST /api/show",
+        ]
+
+        assigned = client.post(
+            "/api/models/assign",
+            json={
+                "role": "defensive_security",
+                "provider_name": "loopback-fixture",
+                "model_id": "fixture-model:7b",
+                "context_tokens": 8192,
+            },
+        )
+        assert assigned.status_code == 200
+        assert assigned.json()["role_assignments"]["defensive_security"] == (
+            "loopback-fixture:fixture-model:7b"
+        )
+        assert assigned.json()["role_context_tokens"]["defensive_security"] == 8192
+        assert client.post(
+            "/api/models/assign",
+            json={
+                "role": "defensive_security",
+                "provider_name": "loopback-fixture",
+                "model_id": "fixture-model:7b",
+                "context_tokens": 8193,
+            },
+        ).status_code == 422
+        assert client.post(
+            "/api/models/assign",
+            json={
+                "role": "general_reasoning",
+                "provider_name": "loopback-fixture",
+                "model_id": "small-context:3b",
+                "context_tokens": 2049,
+            },
+        ).status_code == 422
+        assert client.post(
+            "/api/models/assign",
+            json={
+                "role": "not-a-task-role",
+                "provider_name": "loopback-fixture",
+                "model_id": "fixture-model:7b",
+                "context_tokens": 4096,
+            },
+        ).status_code == 422
+        assert client.post(
+            "/api/models/assign",
+            json={
+                "role": "defensive_security",
+                "provider_name": "loopback-fixture",
+                "model_id": "not-discovered",
+                "context_tokens": 4096,
+            },
+        ).status_code == 422
+    finally:
+        cp.close()
+        server.shutdown()
+        server.server_close()
+
+    reopened = DecepticonFusionControlPlane(workspace, resource_profile=ResourceProfileName.LITE)
+    try:
+        reopened_client = TestClient(create_dashboard_app(reopened), base_url="http://127.0.0.1")
+        models_after_restart = reopened_client.get("/api/models").json()
+        assert models_after_restart["role_assignments"]["defensive_security"] == (
+            "loopback-fixture:fixture-model:7b"
+        )
+        assert models_after_restart["role_context_tokens"]["defensive_security"] == 8192
+    finally:
+        reopened.close()
+
+
 def test_workspace_backup_restores_without_overwriting_and_rejects_traversal(tmp_path: Path) -> None:
     source = tmp_path / "source"
     cp = DecepticonFusionControlPlane(source)

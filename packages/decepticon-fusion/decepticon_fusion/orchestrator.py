@@ -161,6 +161,12 @@ class DecepticonFusionControlPlane:
                 if not separator or not provider_name or not model_id:
                     raise RuntimeError(f"invalid persisted model assignment for role {role!r}")
                 self.model_router.assign_role_model(role, provider_name, model_id)
+        context_row = self._state_conn.execute(
+            "SELECT setting_value FROM settings WHERE setting_key = ?",
+            ("role_context_tokens",),
+        ).fetchone()
+        if context_row is not None:
+            self.model_router.restore_role_context_tokens(json.loads(context_row[0]))
         usage_row = self._state_conn.execute(
             "SELECT setting_value FROM settings WHERE setting_key = ?",
             ("provider_usage",),
@@ -266,15 +272,40 @@ class DecepticonFusionControlPlane:
                 self._state_conn.commit()
             return removed
 
-    def assign_model(self, role: str, provider_name: str, model_id: str) -> None:
+    def assign_model(
+        self,
+        role: str,
+        provider_name: str,
+        model_id: str,
+        *,
+        context_tokens: int | None = None,
+    ) -> None:
         """Assign and persist a model role using provider configuration only."""
+        if context_tokens is not None and context_tokens > self.governor.profile.max_context_tokens:
+            raise ValueError(
+                f"context_tokens exceeds the {self.governor.profile.name.value} profile limit "
+                f"of {self.governor.profile.max_context_tokens}"
+            )
         with self._state_lock:
-            self.model_router.assign_role_model(role, provider_name, model_id)
+            self.model_router.assign_role_model(
+                role,
+                provider_name,
+                model_id,
+                context_tokens=context_tokens,
+            )
             assignments = self.model_router.get_role_assignments()
             self._state_conn.execute(
                 "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
                 ("role_assignments", json.dumps(assignments)),
             )
+            if context_tokens is not None:
+                self._state_conn.execute(
+                    "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                    (
+                        "role_context_tokens",
+                        json.dumps(self.model_router.get_role_context_tokens()),
+                    ),
+                )
             self._state_conn.commit()
 
     def create_engagement(

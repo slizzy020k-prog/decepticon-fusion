@@ -19,7 +19,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from decepticon_core.types.llm import LLMModelMapping
 from decepticon_fusion.hardware import HardwareInfo
@@ -41,9 +41,10 @@ CLOUD_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "openrouter",
 class ModelDescriptor(BaseModel):
     model_id: str
     provider_name: str
-    context_window: int = 4096
-    supports_tools: bool = False
-    supports_structured_output: bool = True
+    context_window: int | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    supports_tools: bool | None = None
+    supports_structured_output: bool | None = None
     estimated_vram_mb: int = 4800
     quantization: str = "Q4_K_M"
     custom: bool = False
@@ -170,6 +171,7 @@ class FusionModelRouter:
         self._profiles: dict[str, ProviderProfile] = {}
         self._models: dict[str, ModelDescriptor] = {}
         self._role_assignments: dict[str, str] = {}
+        self._role_context_tokens: dict[str, int] = {}
         self._default_model: str | None = None
         self._usage: dict[str, TokenUsageStats] = {}
         self._active_requests: dict[str, int] = {}
@@ -216,11 +218,35 @@ class FusionModelRouter:
     def list_models(self) -> list[ModelDescriptor]:
         return list(self._models.values())
 
-    def assign_role_model(self, role: str, provider_name: str, model_id: str) -> None:
+    def assign_role_model(
+        self,
+        role: str,
+        provider_name: str,
+        model_id: str,
+        *,
+        context_tokens: int | None = None,
+    ) -> None:
+        if role not in self.TASK_ROLES:
+            raise ValueError(f"unsupported task role {role!r}")
+        if context_tokens is not None and context_tokens < 1:
+            raise ValueError("context_tokens must be at least 1")
         self._role_assignments[role] = f"{provider_name}:{model_id}"
+        if context_tokens is not None:
+            self._role_context_tokens[role] = context_tokens
 
     def get_role_assignments(self) -> dict[str, str]:
         return dict(self._role_assignments)
+
+    def get_role_context_tokens(self) -> dict[str, int]:
+        return dict(self._role_context_tokens)
+
+    def restore_role_context_tokens(self, snapshot: dict[str, int]) -> None:
+        restored = {
+            role: int(tokens)
+            for role, tokens in snapshot.items()
+            if role in self.TASK_ROLES and int(tokens) >= 1
+        }
+        self._role_context_tokens = restored
 
     def resolve_role_chain(self, role: str) -> list[str]:
         if role in self._role_assignments:
@@ -272,11 +298,36 @@ class FusionModelRouter:
                 mid = str(m.get("name", ""))
                 if not mid:
                     continue
+                try:
+                    metadata = self._http_json(
+                        url=f"{base}/api/show",
+                        method="POST",
+                        payload={"model": mid},
+                        headers=headers,
+                        timeout=profile.timeout_seconds,
+                    )
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 404:
+                        raise
+                    metadata = {}
+                capabilities = metadata.get("capabilities", [])
+                if not isinstance(capabilities, list):
+                    capabilities = []
+                capabilities = [str(value) for value in capabilities if isinstance(value, str)]
+                context_window = self._reported_context_window(metadata.get("model_info", {}))
+                supports_tools = "tools" in capabilities if capabilities else None
+                supports_structured = (
+                    any(value in capabilities for value in ("structured_output", "json"))
+                    if capabilities
+                    else None
+                )
                 desc = ModelDescriptor(
                     model_id=mid,
                     provider_name=profile.name,
-                    context_window=4096,
-                    supports_tools=True,
+                    context_window=context_window,
+                    capabilities=capabilities,
+                    supports_tools=supports_tools,
+                    supports_structured_output=supports_structured,
                 )
                 self.register_model(desc)
                 discovered.append(desc)
@@ -286,15 +337,50 @@ class FusionModelRouter:
                 mid = str(m.get("id", ""))
                 if not mid:
                     continue
+                capabilities = m.get("capabilities", [])
+                if not isinstance(capabilities, list):
+                    capabilities = []
+                capabilities = [str(value) for value in capabilities if isinstance(value, str)]
                 desc = ModelDescriptor(
                     model_id=mid,
                     provider_name=profile.name,
-                    context_window=8192,
-                    supports_tools=True,
+                    context_window=self._reported_context_window(m),
+                    capabilities=capabilities,
+                    supports_tools=m.get("supports_tools") if isinstance(m.get("supports_tools"), bool) else (
+                        "tools" in capabilities if capabilities else None
+                    ),
+                    supports_structured_output=(
+                        m.get("supports_structured_output")
+                        if isinstance(m.get("supports_structured_output"), bool)
+                        else (
+                            any(value in capabilities for value in ("structured_output", "json"))
+                            if capabilities
+                            else None
+                        )
+                    ),
                 )
                 self.register_model(desc)
                 discovered.append(desc)
         return discovered
+
+    @staticmethod
+    def _reported_context_window(metadata: Any) -> int | None:
+        """Return a provider-reported context limit without inventing a default."""
+        if not isinstance(metadata, dict):
+            return None
+        for key, value in metadata.items():
+            if key.lower().endswith(("context_length", "n_ctx_train")):
+                try:
+                    parsed = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if parsed > 0:
+                    return parsed
+            if isinstance(value, dict):
+                nested = FusionModelRouter._reported_context_window(value)
+                if nested is not None:
+                    return nested
+        return None
 
     def check_provider_health(self, profile_name: str, *, probe_network: bool = False) -> dict[str, Any]:
         profile = self._profiles.get(profile_name)
