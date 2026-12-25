@@ -1,33 +1,84 @@
-"""Unified Model & Provider Routing layer for Decepticon Fusion.
+"""Unified local & cloud AI model router and management layer.
 
-Extends Decepticon's ``ModelRouter`` with provider profiles, configurable
-local model endpoints (e.g. Ollama), timeout budgets, token/cost accounting,
-concurrent request budgets, and health checks — while never silently replacing
-a selected provider or credential on failure.
+Supports Ollama, LM Studio, llama.cpp, OpenAI-compatible local endpoints,
+and optional cloud providers (OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek)
+under strict PrivacyMode and EgressPolicyEngine enforcement.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterator
+
+from pydantic import BaseModel, Field
 
 from decepticon_core.types.llm import LLMModelMapping
+from decepticon_fusion.hardware import HardwareInfo, ResourceProfileName
+from decepticon_fusion.privacy import (
+    DataClassification,
+    EgressCategory,
+    EgressPolicyEngine,
+    PrivacyMode,
+    is_local_destination,
+)
+
+
+LOCAL_PROVIDER_KINDS = frozenset(
+    {"ollama", "local_ollama", "lm_studio", "llama_cpp", "openai_compatible", "self_hosted"}
+)
+CLOUD_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "openrouter", "deepseek", "hosted"})
+
+
+class ModelDescriptor(BaseModel):
+    model_id: str
+    provider_name: str
+    context_window: int = 4096
+    supports_tools: bool = False
+    supports_structured_output: bool = True
+    estimated_vram_mb: int = 4800
+    quantization: str = "Q4_K_M"
+    custom: bool = False
 
 
 @dataclass(frozen=True)
 class ProviderProfile:
     name: str
-    kind: str  # hosted | gateway | local_ollama | openai_compatible
+    kind: str  # ollama | lm_studio | llama_cpp | openai_compatible | self_hosted | openai | anthropic | gemini | openrouter | deepseek
     base_url: str | None = None
     api_key_env: str | None = None
     timeout_seconds: float = 60.0
-    max_concurrent: int = 4
+    max_concurrent: int = 1
     cost_per_1k_tokens_usd: float = 0.0
+    retention_note: str = ""
     enabled: bool = True
 
+    @property
+    def is_local(self) -> bool:
+        if self.kind in LOCAL_PROVIDER_KINDS and self.base_url:
+            return is_local_destination(self.base_url)
+        return self.kind in {"ollama", "local_ollama", "lm_studio", "llama_cpp"} and not self.base_url
+
+    def resolved_base_url(self) -> str:
+        if self.base_url:
+            return self.base_url.rstrip("/")
+        defaults = {
+            "ollama": "http://127.0.0.1:11434",
+            "local_ollama": "http://127.0.0.1:11434",
+            "lm_studio": "http://127.0.0.1:1234/v1",
+            "llama_cpp": "http://127.0.0.1:8080/v1",
+            "openai": "https://api.openai.com/v1",
+            "openrouter": "https://openrouter.ai/api/v1",
+            "deepseek": "https://api.deepseek.com/v1",
+        }
+        return defaults.get(self.kind, "http://127.0.0.1:11434")
+
     def is_credential_configured(self) -> bool:
-        if self.kind == "local_ollama":
+        if self.kind in LOCAL_PROVIDER_KINDS and not self.api_key_env:
             return True
         if not self.api_key_env:
             return False
@@ -39,41 +90,289 @@ class TokenUsageStats:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     estimated_cost_usd: float = 0.0
+    total_requests: int = 0
+    last_latency_ms: float = 0.0
+
+
+class InferenceResult(BaseModel):
+    provider_name: str
+    model_id: str
+    content: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    latency_ms: float = 0.0
+    structured_valid: bool | None = None
+    redacted_egress: bool = False
 
 
 class FusionModelRouter:
-    """Wraps Decepticon's ``LLMModelMapping`` without duplicating LiteLLM/native adapters."""
+    """Provider-independent local & optional cloud AI router."""
 
-    def __init__(self, mapping: LLMModelMapping | None = None) -> None:
+    TASK_ROLES: tuple[str, ...] = (
+        "general_reasoning",
+        "code_analysis",
+        "defensive_security",
+        "report_generation",
+        "reflection",
+        "evidence_summarisation",
+        "embeddings",
+    )
+
+    def __init__(
+        self,
+        mapping: LLMModelMapping | None = None,
+        *,
+        egress: EgressPolicyEngine | None = None,
+    ) -> None:
         self._mapping = mapping or LLMModelMapping()
+        self.egress = egress or EgressPolicyEngine(mode=PrivacyMode.LOCAL_ONLY)
         self._profiles: dict[str, ProviderProfile] = {}
+        self._models: dict[str, ModelDescriptor] = {}
+        self._role_assignments: dict[str, str] = {}
+        self._default_model: str | None = None
         self._usage: dict[str, TokenUsageStats] = {}
         self._active_requests: dict[str, int] = {}
 
     def register_profile(self, profile: ProviderProfile) -> None:
         self._profiles[profile.name] = profile
 
+    def remove_profile(self, name: str) -> bool:
+        return self._profiles.pop(name, None) is not None
+
     def list_profiles(self) -> list[ProviderProfile]:
         return list(self._profiles.values())
 
+    def register_model(self, model: ModelDescriptor) -> None:
+        self._models[f"{model.provider_name}:{model.model_id}"] = model
+        if self._default_model is None:
+            self._default_model = f"{model.provider_name}:{model.model_id}"
+
+    def list_models(self) -> list[ModelDescriptor]:
+        return list(self._models.values())
+
+    def assign_role_model(self, role: str, provider_name: str, model_id: str) -> None:
+        self._role_assignments[role] = f"{provider_name}:{model_id}"
+
+    def get_role_assignments(self) -> dict[str, str]:
+        return dict(self._role_assignments)
+
     def resolve_role_chain(self, role: str) -> list[str]:
+        if role in self._role_assignments:
+            return [self._role_assignments[role]]
         assignment = self._mapping.get_assignment(role)
         return [assignment.primary, *assignment.fallbacks]
 
-    def check_provider_health(self, profile_name: str) -> dict[str, Any]:
+    def _http_json(
+        self,
+        *,
+        url: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url, data=body, method=method)
+        req.add_header("Content-Type", "application/json")
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+
+    def discover_models(self, profile_name: str) -> list[ModelDescriptor]:
+        profile = self._profiles.get(profile_name)
+        if profile is None or not profile.enabled:
+            return []
+        base = profile.resolved_base_url()
+        decision = self.egress.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination=base,
+            classification=DataClassification.PUBLIC,
+        )
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
+
+        headers: dict[str, str] = {}
+        if profile.api_key_env and os.environ.get(profile.api_key_env):
+            headers["Authorization"] = f"Bearer {os.environ[profile.api_key_env]}"
+
+        discovered: list[ModelDescriptor] = []
+        if profile.kind in {"ollama", "local_ollama"}:
+            data = self._http_json(url=f"{base}/api/tags", headers=headers, timeout=profile.timeout_seconds)
+            for m in data.get("models", []):
+                mid = str(m.get("name", ""))
+                if not mid:
+                    continue
+                desc = ModelDescriptor(
+                    model_id=mid,
+                    provider_name=profile.name,
+                    context_window=4096,
+                    supports_tools=True,
+                )
+                self.register_model(desc)
+                discovered.append(desc)
+        else:
+            data = self._http_json(url=f"{base}/models", headers=headers, timeout=profile.timeout_seconds)
+            for m in data.get("data", []):
+                mid = str(m.get("id", ""))
+                if not mid:
+                    continue
+                desc = ModelDescriptor(
+                    model_id=mid,
+                    provider_name=profile.name,
+                    context_window=8192,
+                    supports_tools=True,
+                )
+                self.register_model(desc)
+                discovered.append(desc)
+        return discovered
+
+    def check_provider_health(self, profile_name: str, *, probe_network: bool = False) -> dict[str, Any]:
         profile = self._profiles.get(profile_name)
         if profile is None:
             return {"profile": profile_name, "healthy": False, "reason": "unregistered"}
         if not profile.enabled:
             return {"profile": profile_name, "healthy": False, "reason": "disabled"}
         if not profile.is_credential_configured():
-            # Never silently substitute another credential.
             return {
                 "profile": profile_name,
                 "healthy": False,
                 "reason": f"missing credential env var {profile.api_key_env}",
             }
-        return {"profile": profile_name, "healthy": True, "kind": profile.kind}
+        base = profile.resolved_base_url()
+        if not probe_network:
+            return {"profile": profile_name, "healthy": True, "kind": profile.kind, "base_url": base}
+
+        decision = self.egress.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination=base,
+            classification=DataClassification.PUBLIC,
+        )
+        if not decision.allowed:
+            return {"profile": profile_name, "healthy": False, "reason": decision.reason}
+
+        t0 = time.perf_counter()
+        try:
+            self.discover_models(profile_name)
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "profile": profile_name,
+                "healthy": True,
+                "kind": profile.kind,
+                "latency_ms": latency_ms,
+            }
+        except Exception as exc:
+            return {"profile": profile_name, "healthy": False, "reason": str(exc)}
+
+    def infer(
+        self,
+        *,
+        profile_name: str,
+        model_id: str,
+        prompt: str,
+        classification: DataClassification = DataClassification.INTERNAL,
+        explicit_approval: bool = False,
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+        require_json: bool = False,
+    ) -> InferenceResult:
+        profile = self._profiles.get(profile_name)
+        if profile is None or not profile.enabled:
+            raise ValueError(f"provider {profile_name!r} is unavailable or disabled")
+        if not profile.is_credential_configured():
+            raise PermissionError(f"missing credential env var {profile.api_key_env}")
+
+        base = profile.resolved_base_url()
+        decision = self.egress.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination=base,
+            classification=classification,
+            bytes_estimate=len(prompt.encode("utf-8")),
+            explicit_approval=explicit_approval,
+            retention_note=profile.retention_note,
+        )
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
+
+        if not self.acquire_slot(profile_name):
+            raise RuntimeError(f"concurrency limit reached for provider {profile_name!r}")
+
+        safe_prompt = self.egress.prepare_payload(prompt, destination=base)
+        headers: dict[str, str] = {}
+        if profile.api_key_env and os.environ.get(profile.api_key_env):
+            headers["Authorization"] = f"Bearer {os.environ[profile.api_key_env]}"
+
+        t0 = time.perf_counter()
+        try:
+            if profile.kind in {"ollama", "local_ollama"}:
+                body: dict[str, Any] = {
+                    "model": model_id,
+                    "prompt": safe_prompt,
+                    "stream": False,
+                    "options": {"temperature": temperature, "num_predict": max_tokens},
+                }
+                if require_json:
+                    body["format"] = "json"
+                resp = self._http_json(
+                    url=f"{base}/api/generate",
+                    method="POST",
+                    payload=body,
+                    headers=headers,
+                    timeout=profile.timeout_seconds,
+                )
+                content = str(resp.get("response", ""))
+                p_tok = int(resp.get("prompt_eval_count", max(1, len(safe_prompt) // 4)))
+                c_tok = int(resp.get("eval_count", max(1, len(content) // 4)))
+            else:
+                body = {
+                    "model": model_id,
+                    "messages": [{"role": "user", "content": safe_prompt}],
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                }
+                if require_json:
+                    body["response_format"] = {"type": "json_object"}
+                resp = self._http_json(
+                    url=f"{base}/chat/completions",
+                    method="POST",
+                    payload=body,
+                    headers=headers,
+                    timeout=profile.timeout_seconds,
+                )
+                choices = resp.get("choices", [])
+                content = str(choices[0]["message"]["content"]) if choices else ""
+                usage = resp.get("usage", {})
+                p_tok = int(usage.get("prompt_tokens", max(1, len(safe_prompt) // 4)))
+                c_tok = int(usage.get("completion_tokens", max(1, len(content) // 4)))
+
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            structured_valid: bool | None = None
+            if require_json:
+                try:
+                    json.loads(content)
+                    structured_valid = True
+                except json.JSONDecodeError:
+                    structured_valid = False
+
+            self.record_usage(
+                profile_name,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                latency_ms=latency_ms,
+            )
+            return InferenceResult(
+                provider_name=profile_name,
+                model_id=model_id,
+                content=content,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                latency_ms=latency_ms,
+                structured_valid=structured_valid,
+                redacted_egress=decision.redacted,
+            )
+        finally:
+            self.release_slot(profile_name)
 
     def acquire_slot(self, profile_name: str) -> bool:
         profile = self._profiles.get(profile_name)
@@ -96,10 +395,13 @@ class FusionModelRouter:
         *,
         prompt_tokens: int,
         completion_tokens: int,
+        latency_ms: float = 0.0,
     ) -> TokenUsageStats:
         stats = self._usage.setdefault(profile_name, TokenUsageStats())
         stats.prompt_tokens += prompt_tokens
         stats.completion_tokens += completion_tokens
+        stats.total_requests += 1
+        stats.last_latency_ms = latency_ms
         profile = self._profiles.get(profile_name)
         rate = profile.cost_per_1k_tokens_usd if profile else 0.0
         stats.estimated_cost_usd += ((prompt_tokens + completion_tokens) / 1000.0) * rate
@@ -107,3 +409,21 @@ class FusionModelRouter:
 
     def get_usage(self, profile_name: str) -> TokenUsageStats:
         return self._usage.get(profile_name, TokenUsageStats())
+
+    @staticmethod
+    def recommend_models(hw: HardwareInfo) -> list[dict[str, Any]]:
+        if hw.dedicated_vram_mb >= 12000:
+            return [
+                {"model": "qwen2.5-coder:14b-instruct-q4_K_M", "role": "code_analysis", "vram_mb": 9000},
+                {"model": "llama3.1:8b-instruct-q5_K_M", "role": "general_reasoning", "vram_mb": 5800},
+            ]
+        if hw.dedicated_vram_mb >= 6000:
+            return [
+                {"model": "qwen2.5-coder:7b-instruct-q4_K_M", "role": "code_analysis", "vram_mb": 4700},
+                {"model": "llama3.1:8b-instruct-q4_K_M", "role": "general_reasoning", "vram_mb": 4900},
+                {"model": "nomic-embed-text", "role": "embeddings", "vram_mb": 300},
+            ]
+        return [
+            {"model": "qwen2.5:3b-instruct-q4_K_M", "role": "general_reasoning", "vram_mb": 0},
+            {"model": "nomic-embed-text", "role": "embeddings", "vram_mb": 0},
+        ]

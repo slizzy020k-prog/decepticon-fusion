@@ -34,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
     p_mem.add_argument("query")
     p_mem.add_argument("--namespace", default=None)
 
+    p_srv = sub.add_parser("serve", help="Launch the Decepticon Fusion dashboard server")
+    p_srv.add_argument("--host", default="127.0.0.1")
+    p_srv.add_argument("--port", type=int, default=8765)
+
     args = parser.parse_args(argv)
     cp = DecepticonFusionControlPlane(Path(args.workspace))
     try:
@@ -82,6 +86,13 @@ def main(argv: list[str] | None = None) -> int:
                     indent=2,
                 )
             )
+            return 0
+        if args.cmd == "serve":
+            import uvicorn
+            from decepticon_fusion.dashboard import create_dashboard_app
+
+            app = create_dashboard_app(cp)
+            uvicorn.run(app, host=args.host, port=args.port)
             return 0
     finally:
         cp.close()
