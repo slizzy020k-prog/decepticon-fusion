@@ -99,6 +99,7 @@ function Start-ProcessTree {
         -FilePath $FilePath `
         -ArgumentList $ArgumentList `
         -PassThru `
+        -NoNewWindow `
         -RedirectStandardOutput $StdOutPath `
         -RedirectStandardError $StdErrPath `
         -WorkingDirectory $repository

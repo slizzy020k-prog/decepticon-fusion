@@ -50,7 +50,7 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 - The lockfile passes `uv lock --check` on the documented minimum supported `uv` 0.13.14.
 - Local dashboard startup and key API routes were checked on loopback. Host-rebinding and cross-origin write requests returned 403; the dashboard returned a CSP nonce and the favicon returned 204.
 - TestClient currently emits a Starlette deprecation warning because its compatibility adapter uses `httpx`; the tests still pass.
-- The first native Windows workflow run stopped on a PowerShell parser error. The second run passed setup, workspace status, and source dashboard startup on loopback, including the local URL check, then failed at graceful shutdown because a PowerShell callback ran on a thread without a runspace. Both defects are fixed in the current main commit; backup/restore and packaging have not yet run. Rerun the workflow on the current exact commit before claiming Windows readiness.
+- The first native Windows workflow run stopped on a PowerShell parser error. The second and third runs passed setup, workspace status, and source dashboard startup on loopback, including the local URL check. The second then exposed a PowerShell callback without a runspace; the third showed that the launched child did not receive Ctrl+C and remained alive. The parser, handler, and shared-console launch fixes are now in the current main commit; backup/restore and packaging have not yet run. Rerun the workflow on the current exact commit before claiming Windows readiness.
 - No live local model was installed or downloaded. Advanced model capability detection and the full monorepo test suite remain unverified.
 - The dashboard has no account login; keep it loopback-only.
 
