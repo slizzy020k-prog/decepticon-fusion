@@ -66,7 +66,7 @@ Build only on native Windows 11:
 .\scripts\build-fusion-windows.ps1
 ```
 
-The output goes to `generated-artifacts\fusion-windows\DecepticonFusion\`. The build does not bundle model weights, Docker Desktop, or GPU drivers. `.github/workflows/fusion-windows-build.yml` provides an opt-in `workflow_dispatch` Windows build; it does not run on pushes. The executable has not been built or verified on native Windows from this Replit session.
+The output goes to `generated-artifacts\fusion-windows\DecepticonFusion\`. The build does not bundle model weights, Docker Desktop, or GPU drivers. `.github/workflows/fusion-windows-build.yml` provides an opt-in `workflow_dispatch` Windows smoke run; it does not run on pushes. On a clean `windows-latest` runner it runs setup, checks the loopback dashboard and printed local URL, creates and restores a workspace backup, builds the one-folder package, and starts the packaged executable. The package is uploaded as a 14-day workflow artifact. GitHub Actions runs without an interactive desktop, so the source launcher uses `-NoBrowser` and the packaged app is accepted when it either opens a browser process or prints its local URL. Run the workflow on the exact revision to be verified; a passing run is required before claiming native Windows readiness.
 
 ## Local regression tests
 
