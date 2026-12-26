@@ -131,7 +131,22 @@ jobs:
           if ($parseErrors.Count -gt 0) {
             throw "PowerShell diagnostics script has parse errors: $($parseErrors -join '; ')"
           }
-          & $script -OutputDirectory $diagnostics
+          $diagnosticError = $null
+          try {
+            & $script -OutputDirectory $diagnostics
+          } catch {
+            $diagnosticError = $_.Exception.Message
+          }
+          $report = Get-ChildItem -LiteralPath $diagnostics -Filter 'fusion-diagnostics-*.md' `
+            -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if ($report) {
+            Get-Content -LiteralPath $report.FullName
+          }
+          if ($diagnosticError) {
+            throw "Packaged diagnostics failed: $diagnosticError"
+          }
       - name: Create package checksums
         if: always()
         shell: pwsh

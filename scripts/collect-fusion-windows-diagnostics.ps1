@@ -522,6 +522,10 @@ public static class FusionDiagnosticsConsole
 }
 
 Write-Host "Diagnostic report: $reportPath"
-if (@($script:checks | Where-Object Status -eq 'FAIL').Count -gt 0) {
+$failedChecks = @($script:checks | Where-Object Status -eq 'FAIL')
+foreach ($check in $failedChecks) {
+    Write-Host "FAILED $($check.Name): $($check.Details)"
+}
+if ($failedChecks.Count -gt 0) {
     throw 'One or more diagnostic checks failed. Review the generated Markdown report.'
 }
