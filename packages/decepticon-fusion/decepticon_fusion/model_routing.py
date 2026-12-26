@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import math
 import os
+import socket
 import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
-from typing import Any, Callable
+from dataclasses import asdict, dataclass, field
+from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
@@ -119,6 +120,30 @@ class TokenUsageStats:
     last_latency_ms: float = 0.0
 
 
+@dataclass
+class _ActiveInference:
+    profile_name: str
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    response: Any | None = None
+    started: bool = False
+    finished: bool = False
+
+
+def _interrupt_http_response(response: Any) -> None:
+    """Interrupt a blocked urllib read before closing the response wrapper."""
+    raw = getattr(getattr(response, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    try:
+        response.close()
+    except (OSError, ValueError):
+        pass
+
+
 class InferenceResult(BaseModel):
     provider_name: str
     model_id: str
@@ -175,6 +200,7 @@ class FusionModelRouter:
         self._default_model: str | None = None
         self._usage: dict[str, TokenUsageStats] = {}
         self._active_requests: dict[str, int] = {}
+        self._active_inference: dict[str, _ActiveInference] = {}
         self._state_lock = threading.RLock()
         self._usage_sink: Callable[[dict[str, dict[str, Any]]], None] | None = None
 
@@ -211,12 +237,31 @@ class FusionModelRouter:
         return list(self._profiles.values())
 
     def register_model(self, model: ModelDescriptor) -> None:
-        self._models[f"{model.provider_name}:{model.model_id}"] = model
-        if self._default_model is None:
-            self._default_model = f"{model.provider_name}:{model.model_id}"
+        key = f"{model.provider_name}:{model.model_id}"
+        with self._state_lock:
+            self._models[key] = model
+            if self._default_model is None:
+                self._default_model = key
 
     def list_models(self) -> list[ModelDescriptor]:
-        return list(self._models.values())
+        with self._state_lock:
+            return list(self._models.values())
+
+    def _replace_provider_models(
+        self,
+        provider_name: str,
+        models: list[ModelDescriptor],
+    ) -> None:
+        """Replace a provider's discovered catalog after a complete successful scan."""
+        with self._state_lock:
+            for key, model in list(self._models.items()):
+                if model.provider_name == provider_name:
+                    self._models.pop(key, None)
+            for model in models:
+                key = f"{model.provider_name}:{model.model_id}"
+                self._models[key] = model
+            if self._default_model not in self._models:
+                self._default_model = next(iter(self._models), None)
 
     def assign_role_model(
         self,
@@ -329,7 +374,6 @@ class FusionModelRouter:
                     supports_tools=supports_tools,
                     supports_structured_output=supports_structured,
                 )
-                self.register_model(desc)
                 discovered.append(desc)
         else:
             data = self._http_json(url=f"{base}/models", headers=headers, timeout=profile.timeout_seconds)
@@ -359,8 +403,8 @@ class FusionModelRouter:
                         )
                     ),
                 )
-                self.register_model(desc)
                 discovered.append(desc)
+        self._replace_provider_models(profile.name, discovered)
         return discovered
 
     @staticmethod
@@ -527,6 +571,238 @@ class FusionModelRouter:
             )
         finally:
             self.release_slot(profile_name)
+
+    def stream_infer(
+        self,
+        *,
+        request_id: str,
+        profile_name: str,
+        model_id: str,
+        prompt: str,
+        classification: DataClassification = DataClassification.INTERNAL,
+        explicit_approval: bool = False,
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+        require_json: bool = False,
+    ) -> Iterator[dict[str, Any]]:
+        """Start a provider stream and yield text events without executing output."""
+        profile = self._profiles.get(profile_name)
+        if profile is None or not profile.enabled:
+            raise ValueError(f"provider {profile_name!r} is unavailable or disabled")
+        if not profile.is_credential_configured():
+            raise PermissionError(f"missing credential env var {profile.api_key_env}")
+
+        base = profile.resolved_base_url()
+        decision = self.egress.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination=base,
+            classification=classification,
+            bytes_estimate=len(prompt.encode("utf-8")),
+            explicit_approval=explicit_approval,
+            retention_note=profile.retention_note,
+        )
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
+        safe_prompt = self.egress.prepare_payload(prompt, destination=base)
+        headers: dict[str, str] = {}
+        if profile.api_key_env and os.environ.get(profile.api_key_env):
+            headers["Authorization"] = f"Bearer {os.environ[profile.api_key_env]}"
+        if not self.acquire_slot(profile_name):
+            raise RuntimeError(f"concurrency limit reached for provider {profile_name!r}")
+
+        state = _ActiveInference(profile_name=profile_name)
+        with self._state_lock:
+            if request_id in self._active_inference:
+                self.release_slot(profile_name)
+                raise ValueError("inference request ID is already active")
+            self._active_inference[request_id] = state
+
+        def generate() -> Iterator[dict[str, Any]]:
+            content = ""
+            prompt_tokens = max(1, len(safe_prompt) // 4)
+            reported_prompt_tokens: int | None = None
+            reported_completion_tokens: int | None = None
+            usage_recorded = False
+            response: Any | None = None
+            started_at = time.perf_counter()
+
+            def record_partial_usage() -> None:
+                nonlocal usage_recorded
+                if not usage_recorded and content:
+                    self.record_usage(
+                        profile_name,
+                        prompt_tokens=reported_prompt_tokens or prompt_tokens,
+                        completion_tokens=reported_completion_tokens or max(1, len(content) // 4),
+                        latency_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
+                    )
+                    usage_recorded = True
+
+            try:
+                with self._state_lock:
+                    cancelled_before_start = state.cancelled.is_set() or state.finished
+                    if not cancelled_before_start:
+                        state.started = True
+                if cancelled_before_start:
+                    yield {"type": "cancelled", "content": ""}
+                    return
+
+                is_ollama = profile.kind in {"ollama", "local_ollama"}
+                if is_ollama:
+                    body: dict[str, Any] = {
+                        "model": model_id,
+                        "prompt": safe_prompt,
+                        "stream": True,
+                        "options": {"temperature": temperature, "num_predict": max_tokens},
+                    }
+                    if require_json:
+                        body["format"] = "json"
+                    url = f"{base}/api/generate"
+                else:
+                    body = {
+                        "model": model_id,
+                        "messages": [{"role": "user", "content": safe_prompt}],
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                        "stream": True,
+                    }
+                    if require_json:
+                        body["response_format"] = {"type": "json_object"}
+                    url = f"{base}/chat/completions"
+
+                request = urllib.request.Request(
+                    url,
+                    data=json.dumps(body).encode("utf-8"),
+                    method="POST",
+                )
+                request.add_header("Content-Type", "application/json")
+                for key, value in headers.items():
+                    request.add_header(key, value)
+                proxy_handler = ProxyHandler({}) if is_local_destination(url) else ProxyHandler()
+                opener = build_opener(proxy_handler, _SameOriginRedirectHandler())
+                response = opener.open(request, timeout=profile.timeout_seconds)
+                with self._state_lock:
+                    state.response = response
+                    close_immediately = state.cancelled.is_set()
+                if close_immediately:
+                    response.close()
+
+                for raw_line in response:
+                    if state.cancelled.is_set():
+                        break
+                    line = raw_line.decode("utf-8").strip()
+                    if not line:
+                        continue
+                    if is_ollama:
+                        item = json.loads(line)
+                        if item.get("prompt_eval_count") is not None:
+                            reported_prompt_tokens = int(item["prompt_eval_count"])
+                        if item.get("eval_count") is not None:
+                            reported_completion_tokens = int(item["eval_count"])
+                        token = str(item.get("response", ""))
+                        done = bool(item.get("done", False))
+                    else:
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        item = json.loads(data)
+                        usage = item.get("usage") or {}
+                        if usage.get("prompt_tokens") is not None:
+                            reported_prompt_tokens = int(usage["prompt_tokens"])
+                        if usage.get("completion_tokens") is not None:
+                            reported_completion_tokens = int(usage["completion_tokens"])
+                        choices = item.get("choices") or []
+                        delta = choices[0].get("delta", {}) if choices else {}
+                        token = str(delta.get("content", "") or "")
+                        done = False
+                    if token:
+                        content += token
+                        yield {"type": "token", "content": token}
+                    if done:
+                        break
+
+                if state.cancelled.is_set():
+                    record_partial_usage()
+                    yield {"type": "cancelled", "content": content}
+                    return
+
+                final_prompt_tokens = reported_prompt_tokens or prompt_tokens
+                final_completion_tokens = (
+                    reported_completion_tokens
+                    if reported_completion_tokens is not None
+                    else max(1, len(content) // 4) if content else 0
+                )
+                structured_valid: bool | None = None
+                if require_json:
+                    try:
+                        json.loads(content)
+                        structured_valid = True
+                    except json.JSONDecodeError:
+                        structured_valid = False
+                latency_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
+                self.record_usage(
+                    profile_name,
+                    prompt_tokens=final_prompt_tokens,
+                    completion_tokens=final_completion_tokens,
+                    latency_ms=latency_ms,
+                )
+                usage_recorded = True
+                result = InferenceResult(
+                    provider_name=profile_name,
+                    model_id=model_id,
+                    content=content,
+                    prompt_tokens=final_prompt_tokens,
+                    completion_tokens=final_completion_tokens,
+                    latency_ms=latency_ms,
+                    structured_valid=structured_valid,
+                    redacted_egress=decision.redacted,
+                )
+                yield {"type": "done", "result": result.model_dump(mode="json")}
+            except Exception as exc:
+                if state.cancelled.is_set():
+                    record_partial_usage()
+                    yield {"type": "cancelled", "content": content}
+                else:
+                    record_partial_usage()
+                    yield {
+                        "type": "error",
+                        "message": f"provider request failed ({type(exc).__name__})",
+                    }
+            finally:
+                if response is not None:
+                    try:
+                        response.close()
+                    except (OSError, ValueError):
+                        pass
+                with self._state_lock:
+                    state.response = None
+                    should_release = not state.finished
+                    state.finished = True
+                    if self._active_inference.get(request_id) is state:
+                        self._active_inference.pop(request_id, None)
+                if should_release:
+                    self.release_slot(profile_name)
+
+        return generate()
+
+    def cancel_inference(self, request_id: str) -> bool:
+        """Cancel an active streamed inference and close its provider connection."""
+        with self._state_lock:
+            state = self._active_inference.get(request_id)
+            if state is None or state.finished:
+                return False
+            state.cancelled.set()
+            response = state.response
+            release_now = not state.started
+            if release_now:
+                state.finished = True
+                self._active_inference.pop(request_id, None)
+        if response is not None:
+            _interrupt_http_response(response)
+        if release_now:
+            self.release_slot(state.profile_name)
+        return True
 
     def acquire_slot(self, profile_name: str) -> bool:
         profile = self._profiles.get(profile_name)

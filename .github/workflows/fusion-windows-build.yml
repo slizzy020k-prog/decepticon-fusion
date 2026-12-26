@@ -1,4 +1,4 @@
-name: Fusion Windows local package
+name: Fusion Windows setup and package smoke
 
 on:
   workflow_dispatch:
@@ -7,20 +7,21 @@ permissions:
   contents: read
 
 jobs:
-  package:
+  windows-smoke:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - uses: astral-sh/setup-uv@v6
-      - name: Build one-folder Windows package
+      - name: Run setup, backup, restore, launcher, and package smoke checks
         shell: pwsh
-        run: ./scripts/build-fusion-windows.ps1
+        run: ./scripts/verify-fusion-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: decepticon-fusion-windows
-          path: generated-artifacts/fusion-windows/DecepticonFusion/
+          path: ${{ runner.temp }}/fusion-windows-package/DecepticonFusion/
           if-no-files-found: error
           retention-days: 14

@@ -60,13 +60,17 @@ The archive includes SQLite Online Backup API snapshots and other workspace file
 
 ## One-folder Windows package
 
-Build only on native Windows 11:
+Build on native Windows:
 
 ```powershell
 .\scripts\build-fusion-windows.ps1
 ```
 
-The output goes to `generated-artifacts\fusion-windows\DecepticonFusion\`. The build does not bundle model weights, Docker Desktop, or GPU drivers. `.github/workflows/fusion-windows-build.yml` provides an opt-in `workflow_dispatch` Windows build; it does not run on pushes. The executable has not been built or verified on native Windows from this Replit session.
+The output goes to `generated-artifacts\fusion-windows\DecepticonFusion\`. The build does not bundle model weights, Docker Desktop, or GPU drivers. `.github/workflows/fusion-windows-build.yml` provides an opt-in `workflow_dispatch` Windows smoke run; it does not run on pushes. On a clean `windows-latest` runner it runs setup, checks the loopback dashboard and printed local URL, creates and restores a workspace backup, builds the one-folder package, and starts the packaged executable. The package is uploaded as a 14-day workflow artifact. GitHub Actions runs without an interactive desktop, so the source launcher uses `-NoBrowser` and the packaged app is accepted when it either opens a browser process or prints its local URL.
+
+The smoke run passed on commit `37bd9e113ad6606ab39c87c39e808520289eabdb` on December 25, 2026: [workflow run](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51863891998). It verified setup and workspace status from a clean checkout, loopback-only source launch with the local URL printed, rejection of a non-loopback bind, backup restore into a separate workspace, one-folder build and launch, browser-process invocation, and shutdown with the listener released. The packaged app served on `127.0.0.1:8765`; the source launcher served on `127.0.0.1:18765`. Download the 14-day `decepticon-fusion-windows` artifact from the workflow run.
+
+GitHub's `windows-latest` label resolved to Microsoft Windows Server 2025 (build `10.0.26100`), not Windows 11 client. This proves the tested setup, packaging, and process behavior on a native Windows host, but it does not establish Windows 11 desktop compatibility. The hosted runner has no interactive desktop, so the browser process was checked but not visually inspected. Before claiming Windows 11 client readiness, repeat the smoke test on a Windows 11 machine or self-hosted runner. No model weights or GPU drivers are included or tested.
 
 ## Local regression tests
 
