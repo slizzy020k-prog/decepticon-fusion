@@ -93,6 +93,8 @@ def test_swagger_and_postman_without_leaking_credentials() -> None:
         "x" * (MAX_SPEC_CHARS + 1),
         "[" * 200_000,
     ],
+    # Without ids pytest puts the whole input in the test name, which stalls CI logs.
+    ids=["plain", "empty-object", "bad-yaml", "alias", "oversized", "deep-nesting"],
 )
 def test_rejects_unusable_or_hostile_input(text: str) -> None:
     with pytest.raises(SpecParseError):
