@@ -40,6 +40,7 @@ members = ["packages/*"]
 [tool.uv.sources]
 decepticon = { workspace = true }
 decepticon-core = { workspace = true }
+decepticon-fusion = { workspace = true }
 decepticon-sdk = { workspace = true }
 
 # Project-level plugin activation, read by ``decepticon.plugin_loader``
@@ -65,6 +66,8 @@ dev = [
     # The sandbox transport is dev-only for real loopback web tests in CI.
     "curl-cffi==0.15.0",
     "harbor>=0.17.1,<0.18",
+    # Fusion tests live under packages/decepticon; install its runtime deps.
+    "decepticon-fusion",
 ]
 lint = [
     "bandit[toml]>=1.7.10",

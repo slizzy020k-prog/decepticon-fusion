@@ -888,6 +888,7 @@ openshell = [
 dev = [
     { name = "basedpyright" },
     { name = "curl-cffi" },
+    { name = "decepticon-fusion" },
     { name = "harbor" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -922,6 +923,7 @@ provides-extras = ["neo4j", "mcp", "openshell"]
 dev = [
     { name = "basedpyright", specifier = ">=1.37.0" },
     { name = "curl-cffi", specifier = "==0.15.0" },
+    { name = "decepticon-fusion", editable = "packages/decepticon-fusion" },
     { name = "harbor", specifier = ">=0.17.1,<0.18" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.23.0" },
