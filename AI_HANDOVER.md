@@ -48,15 +48,17 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 
 ## Verification and limitations
 
-- Linux development environment, Python 3.13: 25 focused Fusion contract/integration/regression tests passed, including the real Chromium dashboard test against synthetic loopback providers, custom model persistence, provider status, local audits, streaming/cancellation, stale role warnings, structured inference, and usage persistence.
-- Ruff passed for the changed Fusion modules and tests. Python compilation, inline dashboard JavaScript syntax, workflow YAML parsing, and `git diff --check` passed.
-- `uv lock --check` could not run because this container has package-manager-controlled uv 0.13.4 while the repository requires 0.13.14 or newer. The attempted self-update was refused by the package manager. The Windows workflow pins uv 0.13.14.
+- Linux, Python 3.13, isolated virtual environment, 2026-12-26: the full Python suite ran with 7 failures and 11 errors. All 18 also occur on `b0957b8a`, the commit before Fusion Phase 1 (missing `tmux`, Compose environment/version differences, workspace-backup and session-log tests). Everything else passed or was skipped for absent optional tools.
+- Fixed Fusion-introduced failures: release stamping omitted `decepticon-fusion`, the system map omitted `decepticon fusion`, the `superpowers` skill failed strict audit, the root dev environment did not install Fusion, and lint/format/type checks failed.
+- `ruff check`, `ruff format --check`, `basedpyright` (0 errors), `uv lock --check` (uv 0.13.14 via `uvx`), skill audit and skill-graph check passed.
+- `python -I` tests fail under Replit's `.pythonlibs` wrapper; use `UV_PROJECT_ENVIRONMENT=/tmp/venv` there.
+- Source consolidation has started: see [docs/operations/source-consolidation.md](docs/operations/source-consolidation.md). Only the offline API-specification analyzer (from Strix) is integrated.
 - Local dashboard startup and key API routes were checked on loopback. Host-rebinding and cross-origin write requests returned 403; the dashboard returned a CSP nonce and the favicon returned 204.
 - TestClient currently emits a Starlette deprecation warning because its compatibility adapter uses `httpx`; the tests still pass.
 - The manual Windows smoke workflow passed on December 25, 2026, for code commit `37bd9e113ad6606ab39c87c39e808520289eabdb`: clean-checkout setup/status, source launch bound to `127.0.0.1:18765` with URL output, non-loopback bind rejection, Ctrl+C shutdown and port release, backup restore to a separate workspace, one-folder package build and launch on `127.0.0.1:8765`, browser-process invocation, packaged-app shutdown, and artifact upload all passed. The `decepticon-fusion-windows` artifact is available from [workflow run 51863891998](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51863891998).
 - The successful `windows-latest` job ran on Microsoft Windows Server 2025 build `10.0.26100`, not Windows 11 client. It verifies native Windows setup/package behavior but does not prove Windows 11 desktop compatibility. GitHub's hosted runner has no interactive desktop; browser-process invocation passed, but the page was not visually checked. Repeat on a Windows 11 machine or self-hosted runner before claiming Windows 11 client readiness.
 - The expanded workflow and package changes have not run on this revision. The repository's local policy requires local verification because Actions spending is limited; hosted results and artifacts remain pending until a permitted run is available.
-- No live local model was installed or downloaded. Advanced model capability detection and the full monorepo test suite remain unverified.
+- No live local model was installed or downloaded. Advanced model capability detection remains unverified; the Go, Rust and TypeScript suites were not run.
 - The dashboard has no account login; keep it loopback-only.
 - There is no guided first-run wizard. Users install a local provider separately and configure it from AI Models; the overview does not yet summarize the active provider/model.
 - External ARTEX/Shannon/Docker/WSL2 service health, dashboard restore, PDF reports, interactive asset graph rendering, and provider token-speed/first-token metrics remain unavailable or unverified. See [the Phase 3 checklist](docs/operations/phase-3-requirements-checklist.md) and [local inference compatibility](docs/operations/local-inference-compatibility.md).
@@ -65,4 +67,4 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 
 1. Run the expanded Windows workflow on a permitted Windows runner, then repeat on a Windows 11 client or self-hosted runner for desktop compatibility.
 2. Test a supported local inference server on loopback without downloading model weights as part of routine development.
-3. Run broader repository tests after the focused Fusion checks.
+3. Continue the candidate list in the source-consolidation record, one tested capability at a time.

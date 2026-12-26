@@ -122,7 +122,9 @@ class DecepticonFusionControlPlane:
             self.graphs[eng.engagement_id] = loaded_graph or AssetExplorationGraph(
                 engagement_id=eng.engagement_id
             )
-        for eng_id, raw in self._state_conn.execute("SELECT engagement_id, manifest_json FROM manifests"):
+        for eng_id, raw in self._state_conn.execute(
+            "SELECT engagement_id, manifest_json FROM manifests"
+        ):
             self.manifests[eng_id] = EngagementScopeManifest.model_validate_json(raw)
         for (raw,) in self._state_conn.execute("SELECT event_json FROM audit_events"):
             self.audit_log.append(AuditEvent.model_validate_json(raw))
@@ -462,7 +464,12 @@ class DecepticonFusionControlPlane:
     def generate_report(self, engagement_id: str) -> ReportRecord:
         findings = self.evidence.list_findings(engagement_id)
         ev_ids = sorted({eid for f in findings for eid in f.evidence_ids})
-        lines = [f"# Decepticon Engagement Report ({engagement_id})", "", f"Total findings: {len(findings)}", ""]
+        lines = [
+            f"# Decepticon Engagement Report ({engagement_id})",
+            "",
+            f"Total findings: {len(findings)}",
+            "",
+        ]
         for f in findings:
             lines.append(
                 f"- **[{f.severity.value.upper()}]** {f.title} "

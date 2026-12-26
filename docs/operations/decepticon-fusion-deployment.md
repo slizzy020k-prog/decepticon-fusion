@@ -71,12 +71,27 @@ The prior smoke run passed on commit `37bd9e113ad6606ab39c87c39e808520289eabdb` 
 
 GitHub's `windows-latest` label resolved to Microsoft Windows Server 2025 (build `10.0.26100`), not Windows 11 client. This proves the tested setup, packaging, and process behavior on a native Windows host, but it does not establish Windows 11 desktop compatibility. The hosted runner has no interactive desktop, so the browser process was checked but not visually inspected. Before claiming Windows 11 client readiness, repeat the smoke test on a Windows 11 machine or self-hosted runner. No model weights or GPU drivers are included or tested.
 
+## Real-model acceptance test (your computer)
+
+Automated tests use synthetic providers only. To verify real inference with a
+model you already have (for example in Ollama):
+
+1. Start the provider, then run `.\scripts\fusion-launch.ps1`.
+2. In **AI Models**, test the provider connection and discover models.
+3. Send `Reply with the single word: ready`. Expect streamed text.
+4. Send `Count from 1 to 500` and press cancel. Expect output to stop and a new
+   prompt to be accepted immediately.
+5. Request structured JSON for `{"status":"ok"}`. Expect the validity result.
+6. Stop the provider and send a prompt. Expect an error, with no cloud request.
+   Restart it and confirm the next prompt succeeds.
+7. Confirm **Settings & Privacy** still shows `local_only`.
+
 ## Local regression tests
 
 The focused test suite uses synthetic data and loopback HTTP only; it does not download models or contact cloud providers:
 
 ```powershell
-uv run --locked --project packages/decepticon-fusion --with pytest --with pytest-asyncio --with httpx python -m pytest packages/decepticon-core/tests/test_fusion_contracts.py packages/decepticon/tests/unit/test_fusion_integration.py packages/decepticon/tests/unit/test_fusion_phase2.py -q
+uv run --locked --project packages/decepticon-fusion --with pytest --with pytest-asyncio --with httpx python -m pytest packages/decepticon-core/tests/test_fusion_contracts.py packages/decepticon/tests/unit/test_fusion_integration.py packages/decepticon/tests/unit/test_fusion_phase2.py packages/decepticon/tests/unit/test_fusion_api_spec.py packages/decepticon/tests/unit/test_fusion_provider_failures.py -q
 ```
 
 ## Optional services

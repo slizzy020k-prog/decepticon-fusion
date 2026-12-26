@@ -43,7 +43,9 @@ from decepticon_fusion.privacy import (
 LOCAL_PROVIDER_KINDS = frozenset(
     {"ollama", "local_ollama", "lm_studio", "llama_cpp", "openai_compatible", "self_hosted"}
 )
-CLOUD_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "openrouter", "deepseek", "hosted"})
+CLOUD_PROVIDER_KINDS = frozenset(
+    {"openai", "anthropic", "gemini", "openrouter", "deepseek", "hosted"}
+)
 STREAM_CONNECT_TIMEOUT_SECONDS = 5.0
 
 
@@ -92,7 +94,9 @@ class ProviderProfile:
     def is_local(self) -> bool:
         if self.kind in LOCAL_PROVIDER_KINDS and self.base_url:
             return is_local_destination(self.base_url)
-        return self.kind in {"ollama", "local_ollama", "lm_studio", "llama_cpp"} and not self.base_url
+        return (
+            self.kind in {"ollama", "local_ollama", "lm_studio", "llama_cpp"} and not self.base_url
+        )
 
     def resolved_base_url(self) -> str:
         if self.base_url:
@@ -428,7 +432,9 @@ class FusionModelRouter:
 
         discovered: list[ModelDescriptor] = []
         if profile.kind in {"ollama", "local_ollama"}:
-            data = self._http_json(url=f"{base}/api/tags", headers=headers, timeout=profile.timeout_seconds)
+            data = self._http_json(
+                url=f"{base}/api/tags", headers=headers, timeout=profile.timeout_seconds
+            )
             for m in data.get("models", []):
                 mid = str(m.get("name", ""))
                 if not mid:
@@ -466,7 +472,9 @@ class FusionModelRouter:
                 )
                 discovered.append(desc)
         else:
-            data = self._http_json(url=f"{base}/models", headers=headers, timeout=profile.timeout_seconds)
+            data = self._http_json(
+                url=f"{base}/models", headers=headers, timeout=profile.timeout_seconds
+            )
             for m in data.get("data", []):
                 mid = str(m.get("id", ""))
                 if not mid:
@@ -480,9 +488,9 @@ class FusionModelRouter:
                     provider_name=profile.name,
                     context_window=self._reported_context_window(m),
                     capabilities=capabilities,
-                    supports_tools=m.get("supports_tools") if isinstance(m.get("supports_tools"), bool) else (
-                        "tools" in capabilities if capabilities else None
-                    ),
+                    supports_tools=m.get("supports_tools")
+                    if isinstance(m.get("supports_tools"), bool)
+                    else ("tools" in capabilities if capabilities else None),
                     supports_structured_output=(
                         m.get("supports_structured_output")
                         if isinstance(m.get("supports_structured_output"), bool)
@@ -516,7 +524,9 @@ class FusionModelRouter:
                     return nested
         return None
 
-    def check_provider_health(self, profile_name: str, *, probe_network: bool = False) -> dict[str, Any]:
+    def check_provider_health(
+        self, profile_name: str, *, probe_network: bool = False
+    ) -> dict[str, Any]:
         profile = self._profiles.get(profile_name)
         if profile is None:
             return {"profile": profile_name, "healthy": False, "reason": "unregistered"}
@@ -530,7 +540,12 @@ class FusionModelRouter:
             }
         base = profile.resolved_base_url()
         if not probe_network:
-            return {"profile": profile_name, "healthy": True, "kind": profile.kind, "base_url": base}
+            return {
+                "profile": profile_name,
+                "healthy": True,
+                "kind": profile.kind,
+                "base_url": base,
+            }
 
         decision = self.egress.evaluate(
             category=EgressCategory.MODEL_REQUEST,
@@ -974,9 +989,7 @@ class FusionModelRouter:
             stats.last_latency_ms = max(0.0, latency_ms)
             profile = self._profiles.get(profile_name)
             rate = profile.cost_per_1k_tokens_usd if profile else 0.0
-            stats.estimated_cost_usd += (
-                (prompt_tokens + completion_tokens) / 1000.0
-            ) * rate
+            stats.estimated_cost_usd += ((prompt_tokens + completion_tokens) / 1000.0) * rate
             snapshot = {name: asdict(value) for name, value in self._usage.items()}
             sink = self._usage_sink
             result = TokenUsageStats(**asdict(stats))

@@ -105,6 +105,4 @@ class AssetExplorationGraph(BaseModel):
         return node
 
     def coverage_gaps(self) -> list[ExplorationNode]:
-        return [
-            n for n in self.explorations.values() if n.status == ExplorationStatus.COVERAGE_GAP
-        ]
+        return [n for n in self.explorations.values() if n.status == ExplorationStatus.COVERAGE_GAP]

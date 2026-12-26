@@ -94,7 +94,9 @@ class AdaptiveRecoveryEngine:
                 error_category=category,
             )
 
-        candidates: list[ToolDescriptor] = self.catalogue.search_by_capability(failed_desc.capability)
+        candidates: list[ToolDescriptor] = self.catalogue.search_by_capability(
+            failed_desc.capability
+        )
         for cand in candidates:
             if cand.canonical_name in state.failed_tools or not cand.healthy:
                 continue

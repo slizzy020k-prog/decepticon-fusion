@@ -57,9 +57,7 @@ def create_workspace_backup(workspace: str | Path, destination: str | Path) -> P
         raise ValueError("a backup inside the workspace must be stored under its backups directory")
 
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_archive = archive_path.with_name(
-        f".{archive_path.name}.{uuid.uuid4().hex}.tmp"
-    )
+    temporary_archive = archive_path.with_name(f".{archive_path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with tempfile.TemporaryDirectory(prefix="fusion-backup-") as temporary_dir:
             staged = Path(temporary_dir) / "workspace"
@@ -159,7 +157,9 @@ def restore_workspace_backup(
                 relative = _safe_archive_path(member.filename)
                 path_key = relative.as_posix().casefold()
                 if path_key in seen_paths:
-                    raise ValueError(f"backup archive contains a duplicate path: {member.filename!r}")
+                    raise ValueError(
+                        f"backup archive contains a duplicate path: {member.filename!r}"
+                    )
                 seen_paths.add(path_key)
                 mode = member.external_attr >> 16
                 if mode & 0o170000 == 0o120000:
@@ -173,12 +173,17 @@ def restore_workspace_backup(
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if target.exists():
-                    raise ValueError(f"backup archive contains a duplicate path: {member.filename!r}")
+                    raise ValueError(
+                        f"backup archive contains a duplicate path: {member.filename!r}"
+                    )
                 written = 0
                 with bundle.open(member) as source, target.open("xb") as output:
                     while chunk := source.read(1024 * 1024):
                         written += len(chunk)
-                        if written > member.file_size or total_bytes - member.file_size + written > max_uncompressed_bytes:
+                        if (
+                            written > member.file_size
+                            or total_bytes - member.file_size + written > max_uncompressed_bytes
+                        ):
                             raise ValueError("backup entry expanded beyond its declared size")
                         output.write(chunk)
                 if written != member.file_size:

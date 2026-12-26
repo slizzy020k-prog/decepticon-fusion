@@ -213,10 +213,10 @@ class EgressPolicyEngine:
             )
 
         if category in {EgressCategory.TELEMETRY, EgressCategory.CRASH_REPORT} and not local:
-            if self.mode == PrivacyMode.LOCAL_ONLY or (
-                category == EgressCategory.TELEMETRY and not self.allow_telemetry
-            ) or (
-                category == EgressCategory.CRASH_REPORT and not self.allow_crash_reporting
+            if (
+                self.mode == PrivacyMode.LOCAL_ONLY
+                or (category == EgressCategory.TELEMETRY and not self.allow_telemetry)
+                or (category == EgressCategory.CRASH_REPORT and not self.allow_crash_reporting)
             ):
                 return self._record(
                     category,
@@ -251,7 +251,10 @@ class EgressPolicyEngine:
             )
 
         if self.mode == PrivacyMode.HYBRID:
-            if classification in {DataClassification.SENSITIVE, DataClassification.RESTRICTED} and not explicit_approval:
+            if (
+                classification in {DataClassification.SENSITIVE, DataClassification.RESTRICTED}
+                and not explicit_approval
+            ):
                 return self._record(
                     category,
                     destination,

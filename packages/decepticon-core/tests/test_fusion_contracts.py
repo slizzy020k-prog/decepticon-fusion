@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import pytest
-
 from decepticon_core.fusion import (
     PROHIBITED_AUTO_TECHNIQUES,
     AgentExecution,
@@ -46,7 +44,9 @@ def test_evidence_integrity_and_finding_linkage() -> None:
         tool_name="http_probe",
         reliability=EvidenceReliability.REPRODUCED_WEAKNESS,
         content="HTTP/1.1 200 OK\nX-Test: 1",
-        http_exchange=HttpExchangeRecord(method="GET", url="https://staging.example.com/health", status_code=200),
+        http_exchange=HttpExchangeRecord(
+            method="GET", url="https://staging.example.com/health", status_code=200
+        ),
     )
     assert ev.verify_integrity() is True
     tampered = ev.model_copy(update={"content": "HTTP/1.1 500 ERR"})
@@ -90,7 +90,9 @@ def test_scope_manifest_fail_closed_and_prohibited_techniques() -> None:
     assert manifest.check_target("10.10.0.5", now=now).allowed is False
     assert manifest.check_target("10.10.0.10", now=now).allowed is True
     # Outside window
-    assert manifest.check_target("staging.example.com", now=now + timedelta(hours=3)).allowed is False
+    assert (
+        manifest.check_target("staging.example.com", now=now + timedelta(hours=3)).allowed is False
+    )
 
     # Active capability disabled by default
     dec_active = manifest.check_execution(
@@ -162,36 +164,56 @@ def test_capability_agent_registry_and_tool_dedup() -> None:
         origin=FrameworkOrigin.PENTESTAGENT,
     )
     cat.register_server(srv)
-    assert cat.register_tool(
-        ToolDescriptor(
-            canonical_name="http_probe",
-            capability="web_probing",
-            description="Probe HTTP endpoints",
-            origin=FrameworkOrigin.DECEPTICON,
-        ),
-        aliases=["httpx_probe"],
-    ) is True
+    assert (
+        cat.register_tool(
+            ToolDescriptor(
+                canonical_name="http_probe",
+                capability="web_probing",
+                description="Probe HTTP endpoints",
+                origin=FrameworkOrigin.DECEPTICON,
+            ),
+            aliases=["httpx_probe"],
+        )
+        is True
+    )
     # Duplicate registration should deduplicate while preserving alias
-    assert cat.register_tool(
-        ToolDescriptor(
-            canonical_name="http_probe",
-            capability="web_probing",
-            description="Duplicate probe",
-            origin=FrameworkOrigin.PENTESTAGENT,
-        ),
-        aliases=["pa_httpx"],
-    ) is False
-    assert cat.resolve("pa_httpx") is not None
-    assert cat.resolve("pa_httpx").origin == FrameworkOrigin.DECEPTICON
+    assert (
+        cat.register_tool(
+            ToolDescriptor(
+                canonical_name="http_probe",
+                capability="web_probing",
+                description="Duplicate probe",
+                origin=FrameworkOrigin.PENTESTAGENT,
+            ),
+            aliases=["pa_httpx"],
+        )
+        is False
+    )
+    resolved = cat.resolve("pa_httpx")
+    assert resolved is not None
+    assert resolved.origin == FrameworkOrigin.DECEPTICON
 
 
 def test_asset_exploration_graph_and_memory_entry() -> None:
     graph = AssetExplorationGraph(engagement_id="eng_1")
-    a1 = graph.add_asset(AssetNode(engagement_id="eng_1", kind=AssetKind.DOMAIN, identifier="staging.example.com"))
-    a1_dup = graph.add_asset(AssetNode(engagement_id="eng_1", kind=AssetKind.DOMAIN, identifier="staging.example.com"))
+    a1 = graph.add_asset(
+        AssetNode(engagement_id="eng_1", kind=AssetKind.DOMAIN, identifier="staging.example.com")
+    )
+    a1_dup = graph.add_asset(
+        AssetNode(engagement_id="eng_1", kind=AssetKind.DOMAIN, identifier="staging.example.com")
+    )
     assert a1.asset_id == a1_dup.asset_id
-    a2 = graph.add_asset(AssetNode(engagement_id="eng_1", kind=AssetKind.API_ENDPOINT, identifier="/api/v1/users"))
-    graph.add_edge(AssetEdge(engagement_id="eng_1", source_asset_id=a1.asset_id, target_asset_id=a2.asset_id, relation="exposes"))
+    a2 = graph.add_asset(
+        AssetNode(engagement_id="eng_1", kind=AssetKind.API_ENDPOINT, identifier="/api/v1/users")
+    )
+    graph.add_edge(
+        AssetEdge(
+            engagement_id="eng_1",
+            source_asset_id=a1.asset_id,
+            target_asset_id=a2.asset_id,
+            relation="exposes",
+        )
+    )
     graph.add_exploration(
         ExplorationNode(
             engagement_id="eng_1",
@@ -203,6 +225,8 @@ def test_asset_exploration_graph_and_memory_entry() -> None:
     )
     assert len(graph.coverage_gaps()) == 1
 
-    mem = MemoryEntry(content="Observed 401 on /api/v1/users", trusted=False, provenance="tool:http_probe")
+    mem = MemoryEntry(
+        content="Observed 401 on /api/v1/users", trusted=False, provenance="tool:http_probe"
+    )
     assert mem.trusted is False
     assert len(mem.content_hash) == 64

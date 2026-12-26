@@ -183,7 +183,11 @@ class ArtexServiceAdapter:
             content=json.dumps(payload.get("evidence", payload), sort_keys=True),
         )
         sev_raw = str(payload.get("severity", "medium")).lower()
-        severity = SeverityLevel(sev_raw) if sev_raw in SeverityLevel._value2member_map_ else SeverityLevel.MEDIUM
+        severity = (
+            SeverityLevel(sev_raw)
+            if sev_raw in SeverityLevel._value2member_map_
+            else SeverityLevel.MEDIUM
+        )
         finding = SecurityFinding(
             engagement_id=engagement_id,
             asset_id=asset_id,

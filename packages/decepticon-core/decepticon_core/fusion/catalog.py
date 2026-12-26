@@ -82,7 +82,9 @@ class CanonicalToolCatalogue:
         return [
             t
             for t in self._tools.values()
-            if q in t.capability.lower() or q in t.description.lower() or q in t.canonical_name.lower()
+            if q in t.capability.lower()
+            or q in t.description.lower()
+            or q in t.canonical_name.lower()
         ]
 
     def list_tools(self) -> list[ToolDescriptor]:

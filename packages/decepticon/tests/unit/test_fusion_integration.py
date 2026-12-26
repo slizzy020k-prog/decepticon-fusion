@@ -13,11 +13,7 @@ from decepticon_core.fusion import (
     AssessmentTask,
     CanonicalToolCatalogue,
     EngagementScopeManifest,
-    EvidenceRecord,
-    EvidenceReliability,
     FrameworkOrigin,
-    SecurityFinding,
-    SeverityLevel,
     TaskStatus,
     ToolDescriptor,
     utc_now,
@@ -29,7 +25,6 @@ from decepticon_fusion import (
     ArtexServiceAdapter,
     ControlledWorkerPool,
     DecepticonFusionControlPlane,
-    FusionEvidenceStore,
     FusionMemoryStore,
     FusionModelRouter,
     ProviderProfile,
@@ -214,7 +209,9 @@ async def test_pentestagent_mcp_playbooks_and_worker_pool() -> None:
     assert len(tasks) == 2
 
     pool = ControlledWorkerPool(max_concurrent=2, max_depth=1)
-    manifest = EngagementScopeManifest(engagement_id="eng_1", authorised_targets=["staging.example.com"])
+    manifest = EngagementScopeManifest(
+        engagement_id="eng_1", authorised_targets=["staging.example.com"]
+    )
 
     async def ok_runner(t: AssessmentTask) -> AgentExecution:
         await asyncio.sleep(0.01)
@@ -301,13 +298,24 @@ async def test_artex_shannon_and_control_plane_e2e(tmp_path: Path) -> None:
             sast_task,
             context={
                 "environment": "staging",
-                "shannon_report": {"findings": [{"title": "Reflected XSS", "severity": "high", "validated": True}]},
+                "shannon_report": {
+                    "findings": [{"title": "Reflected XSS", "severity": "high", "validated": True}]
+                },
             },
         )
         assert res_ok.status == TaskStatus.COMPLETED
 
         imported = shannon.import_report(
-            {"findings": [{"title": "Reflected XSS", "severity": "high", "validated": True, "cwe": "CWE-79"}]},
+            {
+                "findings": [
+                    {
+                        "title": "Reflected XSS",
+                        "severity": "high",
+                        "validated": True,
+                        "cwe": "CWE-79",
+                    }
+                ]
+            },
             engagement_id=eng.engagement_id,
             asset_id="ast_1",
             execution_id=res_ok.execution_id,

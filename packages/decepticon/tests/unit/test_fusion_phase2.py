@@ -128,26 +128,35 @@ def test_privacy_modes_redaction_and_egress_audit() -> None:
 
 def test_privacy_destination_matching_is_exact_and_http_only() -> None:
     unapproved = EgressPolicyEngine(mode=PrivacyMode.HYBRID)
-    assert unapproved.evaluate(
-        category=EgressCategory.MODEL_REQUEST,
-        destination="https://unapproved.example",
-        classification=DataClassification.PUBLIC,
-    ).allowed is False
+    assert (
+        unapproved.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination="https://unapproved.example",
+            classification=DataClassification.PUBLIC,
+        ).allowed
+        is False
+    )
 
     engine = EgressPolicyEngine(
         mode=PrivacyMode.HYBRID,
         approved_external_destinations=["https://api.allowed.example/v1"],
     )
-    assert engine.evaluate(
-        category=EgressCategory.MODEL_REQUEST,
-        destination="https://api.allowed.example/v2",
-        classification=DataClassification.PUBLIC,
-    ).allowed is True
-    assert engine.evaluate(
-        category=EgressCategory.MODEL_REQUEST,
-        destination="https://api.allowed.example.attacker.test/v1",
-        classification=DataClassification.PUBLIC,
-    ).allowed is False
+    assert (
+        engine.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination="https://api.allowed.example/v2",
+            classification=DataClassification.PUBLIC,
+        ).allowed
+        is True
+    )
+    assert (
+        engine.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination="https://api.allowed.example.attacker.test/v1",
+            classification=DataClassification.PUBLIC,
+        ).allowed
+        is False
+    )
     assert engine.audit_log[-1].destination == "https://api.allowed.example.attacker.test"
     assert is_local_destination("http://127.0.0.1:11434") is True
     assert is_local_destination("https://[::1]:1234") is True
@@ -217,9 +226,12 @@ def test_cli_serve_handles_ctrl_c_and_closes_workspace(
 
     monkeypatch.setattr(uvicorn, "run", interrupt_server)
     workspace = tmp_path / "ctrl-c-workspace"
-    assert fusion_cli_main(
-        ["--workspace", str(workspace), "serve", "--host", "127.0.0.1", "--port", "0"]
-    ) == 0
+    assert (
+        fusion_cli_main(
+            ["--workspace", str(workspace), "serve", "--host", "127.0.0.1", "--port", "0"]
+        )
+        == 0
+    )
 
     reopened = DecepticonFusionControlPlane(workspace)
     reopened.close()
@@ -235,7 +247,9 @@ def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/api/tags":
-                body = json.dumps({"models": [{"name": "qwen2.5-coder:7b-instruct-q4_K_M"}]}).encode()
+                body = json.dumps(
+                    {"models": [{"name": "qwen2.5-coder:7b-instruct-q4_K_M"}]}
+                ).encode()
             elif self.path == "/v1/models":
                 body = json.dumps({"data": [{"id": "local-gguf-7b"}]}).encode()
             else:
@@ -667,7 +681,9 @@ def test_security_hardening_controls(tmp_path: Path) -> None:
         validate_command_argv(["sh", "-c", "ls; rm -rf /"])
 
     flt = SecretMaskingFilter()
-    rec = logging.LogRecord("test", logging.INFO, "", 0, "Using key sk-abcdefghijklmnop1234", (), None)
+    rec = logging.LogRecord(
+        "test", logging.INFO, "", 0, "Using key sk-abcdefghijklmnop1234", (), None
+    )
     assert flt.filter(rec) is True
     assert "sk-abcdefghijklmnop1234" not in rec.msg
 
@@ -726,11 +742,12 @@ async def test_persistence_restart_sarif_and_cancellation(tmp_path: Path) -> Non
         assert len(cp2.audit_log) >= 1
         assert cp2.egress.mode == PrivacyMode.HYBRID
         assert len(cp2.egress.audit_log) == 1
-        assert cp2.egress.list_approved_external_destinations() == [
-            "https://api.example.test"
-        ]
+        assert cp2.egress.list_approved_external_destinations() == ["https://api.example.test"]
         assert cp2.model_router.list_profiles()[0].name == "fixture-local"
-        assert cp2.model_router.get_role_assignments()["defensive_security"] == "fixture-local:fixture-model:7b"
+        assert (
+            cp2.model_router.get_role_assignments()["defensive_security"]
+            == "fixture-local:fixture-model:7b"
+        )
         with sqlite3.connect(ws / "databases" / "control_plane.db") as migrated:
             assert migrated.execute("PRAGMA user_version").fetchone()[0] == 1
         bundle = cp2.export_reports(eng.engagement_id)
@@ -815,9 +832,7 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
             "/api/engagements",
             json={"name": "second-lab", "authorised_targets": ["127.0.0.1"]},
         ).json()["engagement"]["engagement_id"]
-        cp.memory.store(
-            MemoryEntry(engagement_id=eid, content="fixture shared first engagement")
-        )
+        cp.memory.store(MemoryEntry(engagement_id=eid, content="fixture shared first engagement"))
         cp.memory.store(
             MemoryEntry(engagement_id=other_eng, content="fixture shared second engagement")
         )
@@ -829,10 +844,13 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
         assert [entry["content"] for entry in r_memory.json()] == [
             "fixture shared first engagement"
         ]
-        assert client.get(
-            "/api/memory/search",
-            params={"q": "fixture", "engagement_id": "not-an-engagement"},
-        ).status_code == 404
+        assert (
+            client.get(
+                "/api/memory/search",
+                params={"q": "fixture", "engagement_id": "not-an-engagement"},
+            ).status_code
+            == 404
+        )
 
         r_prov = client.post(
             "/api/models/providers",
@@ -854,10 +872,13 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
         assert r_priv.status_code == 200
         assert r_priv.json()["mode"] == "hybrid"
         assert client.post("/api/privacy/mode", json={"mode": "cloud"}).status_code == 409
-        assert client.post(
-            "/api/privacy/destinations/approve",
-            json={"destination": "https://provider.example/v1"},
-        ).status_code == 409
+        assert (
+            client.post(
+                "/api/privacy/destinations/approve",
+                json={"destination": "https://provider.example/v1"},
+            ).status_code
+            == 409
+        )
         r_approved = client.post(
             "/api/privacy/destinations/approve",
             json={
@@ -888,13 +909,17 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
         assert saved_profile.timeout_seconds == 12
         assert saved_profile.max_concurrent == 2
         assert saved_profile.cost_per_1k_tokens_usd == 0.42
-        assert "https://provider-two.example" in client.get(
-            "/api/privacy"
-        ).json()["approved_external_destinations"]
-        assert client.post(
-            "/api/privacy/destinations/revoke",
-            json={"destination": "https://provider.example"},
-        ).json()["revoked"] is True
+        assert (
+            "https://provider-two.example"
+            in client.get("/api/privacy").json()["approved_external_destinations"]
+        )
+        assert (
+            client.post(
+                "/api/privacy/destinations/revoke",
+                json={"destination": "https://provider.example"},
+            ).json()["revoked"]
+            is True
+        )
 
         r_stop = client.post(f"/api/engagements/{eid}/emergency-stop")
         assert r_stop.status_code == 200
@@ -973,10 +998,13 @@ def test_dashboard_custom_local_models_persist_without_invented_metadata(
             },
         )
         assert assigned.status_code == 200
-        assert client.post(
-            "/api/models/custom",
-            json={"provider_name": "missing-provider", "model_id": "model"},
-        ).status_code == 404
+        assert (
+            client.post(
+                "/api/models/custom",
+                json={"provider_name": "missing-provider", "model_id": "model"},
+            ).status_code
+            == 404
+        )
     finally:
         cp.close()
 
@@ -996,7 +1024,9 @@ def test_dashboard_custom_local_models_persist_without_invented_metadata(
         reopened.close()
 
 
-def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp_path: Path) -> None:
+def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(
+    tmp_path: Path,
+) -> None:
     requests_seen: list[str] = []
     available_models = ["fixture-model:7b", "small-context:3b"]
 
@@ -1011,12 +1041,7 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
                 self.end_headers()
                 return
             body = json.dumps(
-                {
-                    "models": [
-                        {"name": model_name, "size": 1234}
-                        for model_name in available_models
-                    ]
-                }
+                {"models": [{"name": model_name, "size": 1234} for model_name in available_models]}
             ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1108,13 +1133,9 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
         available_models.remove("small-context:3b")
         rescanned = client.post("/api/models/providers/loopback-fixture/discover")
         assert rescanned.status_code == 200
-        assert [model["model_id"] for model in rescanned.json()["models"]] == [
-            "fixture-model:7b"
-        ]
+        assert [model["model_id"] for model in rescanned.json()["models"]] == ["fixture-model:7b"]
         stale_assignments = client.get("/api/models").json()["missing_role_assignments"]
-        assert stale_assignments == {
-            "code_analysis": "loopback-fixture:small-context:3b"
-        }
+        assert stale_assignments == {"code_analysis": "loopback-fixture:small-context:3b"}
         assert client.get("/api/models").json()["role_assignments"]["code_analysis"] == (
             "loopback-fixture:small-context:3b"
         )
@@ -1153,42 +1174,54 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
         )
         assert repaired.status_code == 200
         assert client.get("/api/models").json()["missing_role_assignments"] == {}
-        assert client.post(
-            "/api/models/assign",
-            json={
-                "role": "defensive_security",
-                "provider_name": "loopback-fixture",
-                "model_id": "fixture-model:7b",
-                "context_tokens": 8193,
-            },
-        ).status_code == 422
-        assert client.post(
-            "/api/models/assign",
-            json={
-                "role": "general_reasoning",
-                "provider_name": "loopback-fixture",
-                "model_id": "small-context:3b",
-                "context_tokens": 2049,
-            },
-        ).status_code == 422
-        assert client.post(
-            "/api/models/assign",
-            json={
-                "role": "not-a-task-role",
-                "provider_name": "loopback-fixture",
-                "model_id": "fixture-model:7b",
-                "context_tokens": 4096,
-            },
-        ).status_code == 422
-        assert client.post(
-            "/api/models/assign",
-            json={
-                "role": "defensive_security",
-                "provider_name": "loopback-fixture",
-                "model_id": "not-discovered",
-                "context_tokens": 4096,
-            },
-        ).status_code == 422
+        assert (
+            client.post(
+                "/api/models/assign",
+                json={
+                    "role": "defensive_security",
+                    "provider_name": "loopback-fixture",
+                    "model_id": "fixture-model:7b",
+                    "context_tokens": 8193,
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/models/assign",
+                json={
+                    "role": "general_reasoning",
+                    "provider_name": "loopback-fixture",
+                    "model_id": "small-context:3b",
+                    "context_tokens": 2049,
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/models/assign",
+                json={
+                    "role": "not-a-task-role",
+                    "provider_name": "loopback-fixture",
+                    "model_id": "fixture-model:7b",
+                    "context_tokens": 4096,
+                },
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/models/assign",
+                json={
+                    "role": "defensive_security",
+                    "provider_name": "loopback-fixture",
+                    "model_id": "not-discovered",
+                    "context_tokens": 4096,
+                },
+            ).status_code
+            == 422
+        )
     finally:
         cp.close()
         server.shutdown()
@@ -1251,9 +1284,7 @@ def test_dashboard_model_controls_in_real_browser_and_after_restart(tmp_path: Pa
                 {
                     "capabilities": ["completion", "tools", "json"],
                     "model_info": {
-                        "llama.context_length": (
-                            16384 if model == "fixture-model:7b" else 2048
-                        )
+                        "llama.context_length": (16384 if model == "fixture-model:7b" else 2048)
                     },
                 }
             ).encode()
@@ -1405,11 +1436,15 @@ def test_dashboard_model_controls_in_real_browser_and_after_restart(tmp_path: Pa
         assert restart_state["status"] == (
             "Saved assignment: loopback-fixture:small-context:3b · 2,048 context tokens"
         )
-        assert provider_requests == [
-            "GET /api/tags",
-            "POST /api/show",
-            "POST /api/show",
-        ] * 3
+        assert (
+            provider_requests
+            == [
+                "GET /api/tags",
+                "POST /api/show",
+                "POST /api/show",
+            ]
+            * 3
+        )
     finally:
         if dashboard_server is not None and dashboard_thread is not None:
             stop_dashboard(dashboard_server, dashboard_thread)
@@ -1428,7 +1463,9 @@ def test_dashboard_model_controls_in_real_browser_and_after_restart(tmp_path: Pa
         model_thread.join(timeout=5)
 
 
-def test_workspace_backup_restores_without_overwriting_and_rejects_traversal(tmp_path: Path) -> None:
+def test_workspace_backup_restores_without_overwriting_and_rejects_traversal(
+    tmp_path: Path,
+) -> None:
     source = tmp_path / "source"
     cp = DecepticonFusionControlPlane(source)
     engagement, _ = cp.create_engagement(
@@ -1466,11 +1503,15 @@ def test_windows_workspace_defaults_to_user_local_data(monkeypatch: pytest.Monke
 def test_workspace_migrates_legacy_databases_without_deleting_sources(tmp_path: Path) -> None:
     legacy_state = tmp_path / "control_plane.db"
     with sqlite3.connect(legacy_state) as state:
-        state.execute("CREATE TABLE settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
+        state.execute(
+            "CREATE TABLE settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)"
+        )
         state.execute("INSERT INTO settings VALUES ('privacy_mode', 'hybrid')")
 
     legacy_memory = FusionMemoryStore(tmp_path / "memory.db")
-    legacy_memory.store(MemoryEntry(engagement_id="fixture-engagement", content="legacy local memory"))
+    legacy_memory.store(
+        MemoryEntry(engagement_id="fixture-engagement", content="legacy local memory")
+    )
     legacy_memory.close()
 
     cp = DecepticonFusionControlPlane(tmp_path)

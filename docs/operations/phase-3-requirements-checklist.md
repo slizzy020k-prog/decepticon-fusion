@@ -41,16 +41,9 @@ not yet run against this revision.
 
 ## Current evidence boundary
 
-The retained prior handover records a Windows Server 2025 package smoke run on
-an earlier commit. This revision's Linux checks passed: 25 focused Fusion
-contract/integration/regression tests, including the real-Chromium dashboard
-test against a synthetic provider on loopback; Ruff; Python compilation;
-dashboard JavaScript syntax; workflow YAML parsing; and `git diff --check`.
-
-`uv lock --check` could not run with this container's uv 0.13.4 because the
-repository requires uv 0.13.14 or newer. The binary is package-manager
-controlled and rejected self-update. The workflow pins the required version.
-The expanded Windows workflow has not run on this revision, and the Windows
-PowerShell scripts were not executable in this Linux container. Do not report
-native Windows or hosted Actions verification for this revision. The workflow
-remains manual-only and does not publish releases.
+2026-12-26, Linux: full Python suite with 7 failures and 11 errors that all
+also occur before Fusion Phase 1; lint, format, types, lock, skill audit and
+skill graph pass. See `AI_HANDOVER.md`. Provider failure, timeout, recovery and
+no-fallback behaviour are covered by loopback fixtures. No real model was run.
+The Windows workflow result for a given commit is recorded on GitHub Actions;
+Windows Server results are not Windows 11 verification.

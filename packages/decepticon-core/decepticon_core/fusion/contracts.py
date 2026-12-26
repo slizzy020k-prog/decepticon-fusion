@@ -221,7 +221,9 @@ class MemoryEntry(BaseModel):
     memory_id: str = Field(default_factory=lambda: new_id("mem"))
     engagement_id: str | None = None
     session_id: str | None = None
-    namespace: str = "engagement"  # session | engagement | tool_result | security_knowledge | reflection
+    namespace: str = (
+        "engagement"  # session | engagement | tool_result | security_knowledge | reflection
+    )
     content: str
     content_hash: str = ""
     trusted: bool = False  # Untrusted retrieved content must never elevate privileges

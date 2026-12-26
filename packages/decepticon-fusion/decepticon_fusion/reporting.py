@@ -59,11 +59,7 @@ def build_sarif(
                 "level": _SARIF_LEVEL_MAP.get(f.severity, "warning"),
                 "message": {"text": f"{f.title}: {f.description}".strip(": ")},
                 "locations": [
-                    {
-                        "physicalLocation": {
-                            "artifactLocation": {"uri": f"asset://{f.asset_id}"}
-                        }
-                    }
+                    {"physicalLocation": {"artifactLocation": {"uri": f"asset://{f.asset_id}"}}}
                 ],
                 "properties": {
                     "finding_id": f.finding_id,

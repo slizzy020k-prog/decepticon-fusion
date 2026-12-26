@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field
 from decepticon_core.fusion.contracts import SCHEMA_VERSION, new_id
 from decepticon_core.types.roe import MachineEnforcement, evaluate_command, evaluate_target
 
-
 # High-impact operations kept outside automatic execution paths (Section 6).
 PROHIBITED_AUTO_TECHNIQUES: frozenset[str] = frozenset(
     {
@@ -70,12 +69,10 @@ class EngagementScopeManifest(BaseModel):
                 "max_concurrent_connections": self.max_concurrent_workers,
                 "min_inter_request_delay_ms": max(1, int(1000.0 / self.rate_limit_rps)),
                 "authorized_windows": [
-                    [start.isoformat(), end.isoformat()]
-                    for start, end in self.authorized_windows
+                    [start.isoformat(), end.isoformat()] for start, end in self.authorized_windows
                 ],
                 "blackout_windows": [
-                    [start.isoformat(), end.isoformat()]
-                    for start, end in self.blackout_windows
+                    [start.isoformat(), end.isoformat()] for start, end in self.blackout_windows
                 ],
             }
         )
