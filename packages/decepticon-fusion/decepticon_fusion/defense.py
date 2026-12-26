@@ -163,14 +163,24 @@ def analyze_log(text: str) -> dict[str, Any]:
 
 EVALUATION_FIXTURES: tuple[tuple[str, str], ...] = (
     ("Failed password for invalid user demo from 192.0.2.10 port 50000", "authentication_failure"),
+    ("Authentication failure for test-user from 192.0.2.11", "authentication_failure"),
     ("GET /items?id=1%20UNION%20SELECT%20name%20FROM%20demo HTTP/1.1", "sql_injection"),
+    ("Query classifier fixture: ' OR '1'='1 was rejected", "sql_injection"),
     ("GET /search?q=%3Cscript%3Ex%3C/script%3E HTTP/1.1", "cross_site_scripting"),
+    ("Sanitized page log contains <script> marker for review", "cross_site_scripting"),
     ("GET /files?name=../../../example.txt HTTP/1.1", "path_traversal"),
+    ("Archive review fixture: ..%2f..%2fsample.txt", "path_traversal"),
+    ("Command review fixture: ; curl example.test was blocked", "command_injection"),
     ("sudo: demo : TTY=pts/0 ; COMMAND=/usr/bin/true", "privilege_change"),
+    ("New user: demo-fixture was added to administrators", "privilege_change"),
     ("Urgent: click here to keep your mailbox at example.test", "phishing"),
+    ("Please verify your account at example.test in this synthetic sample", "phishing"),
     ('api_key = "synthetic-not-a-real-key"', "hardcoded_secret"),
+    ("token = 'fixture-only-not-a-secret'", "hardcoded_secret"),
     ("GET /health HTTP/1.1 200", "benign"),
     ("Backup job completed successfully in 12 seconds", "benign"),
+    ("TLS certificate rotation completed successfully", "benign"),
+    ("Scheduled report created for the test workspace", "benign"),
     ("The team meeting moved to Tuesday.", "benign"),
 )
 
@@ -189,11 +199,48 @@ def evaluate_classifier(classify: Callable[[str], str]) -> dict[str, Any]:
             }
         )
     correct = sum(r["correct"] for r in results)
+    labels = sorted(
+        {expected for _, expected in EVALUATION_FIXTURES} | {r["predicted"] for r in results}
+    )
+    confusion: dict[str, dict[str, int]] = {
+        expected: {predicted: 0 for predicted in labels} for expected in labels
+    }
+    for result in results:
+        confusion[result["expected"]][result["predicted"]] += 1
+    per_class = {}
+    for label in labels:
+        true_positive = confusion.get(label, {}).get(label, 0)
+        false_positive = sum(confusion[other].get(label, 0) for other in labels if other != label)
+        false_negative = sum(
+            count for predicted, count in confusion.get(label, {}).items() if predicted != label
+        )
+        precision = (
+            true_positive / (true_positive + false_positive)
+            if true_positive + false_positive
+            else 0.0
+        )
+        recall = (
+            true_positive / (true_positive + false_negative)
+            if true_positive + false_negative
+            else 0.0
+        )
+        per_class[label] = {
+            "precision": round(precision, 3),
+            "recall": round(recall, 3),
+            "f1": round(2 * precision * recall / (precision + recall), 3)
+            if precision + recall
+            else 0.0,
+            "support": sum(confusion[label].values()),
+        }
+    macro_f1 = sum(item["f1"] for item in per_class.values()) / len(per_class)
     return {
         "fixtures": len(results),
         "correct": correct,
         "accuracy": round(correct / len(results), 3),
-        "note": "Ten synthetic fixtures; a smoke test, not a measure of model quality.",
+        "macro_f1": round(macro_f1, 3),
+        "per_class": per_class,
+        "confusion_matrix": confusion,
+        "note": "Twenty synthetic fixtures; a smoke test, not a measure of model quality.",
         "results": results,
     }
 

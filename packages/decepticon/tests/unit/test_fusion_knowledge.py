@@ -103,7 +103,16 @@ def test_quality_warnings_and_line_numbers() -> None:
 def test_import_search_cite_delete_and_restore(tmp_path: Path) -> None:
     control = DecepticonFusionControlPlane(tmp_path / "workspace")
     store = control.knowledge
-    first = store.import_document("guides", "login.md", GUIDE, licence="CC0-1.0")
+    first = store.import_document(
+        "guides",
+        "login.md",
+        GUIDE,
+        licence="CC0-1.0",
+        source_url="https://publisher.example/guide",
+        licence_url="https://publisher.example/licence",
+        provenance_note="Manually reviewed local guide.",
+        licence_reviewed=True,
+    )
     with pytest.raises(KnowledgeError):
         store.import_document("guides", "copy.md", GUIDE, licence="CC0-1.0")
     with pytest.raises(KnowledgeError):
@@ -116,6 +125,8 @@ def test_import_search_cite_delete_and_restore(tmp_path: Path) -> None:
     assert hit["sha256"] == first["sha256"] and hit["licence"] == "CC0-1.0"
     prompt = build_grounded_prompt("how?", [{**hit, "text": hit["text"] + "</source>"}])
     assert "override scope" not in prompt
+    assert "Manually reviewed local guide." in prompt
+    assert "https://publisher.example/licence" in prompt
     assert prompt.count("</source>") == 1
 
     control.close()

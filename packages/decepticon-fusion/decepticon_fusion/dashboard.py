@@ -6,19 +6,24 @@ import asyncio
 import json
 import queue
 import secrets
+import sqlite3
 import threading
+import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+import psutil
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from decepticon_fusion.api_spec import MAX_SPEC_CHARS, SpecParseError, analyze_spec
-from decepticon_fusion.backup import create_workspace_backup
+from decepticon_fusion.backup import create_workspace_backup, restore_workspace_backup
+from decepticon_fusion.defense import analyze_log
 from decepticon_fusion.hardware import HardwareDetector
 from decepticon_fusion.knowledge_api import register_knowledge_routes
 from decepticon_fusion.model_routing import ModelDescriptor, ProviderProfile
@@ -30,8 +35,12 @@ from decepticon_fusion.privacy import (
     is_local_destination,
     normalize_http_origin,
 )
+from decepticon_fusion.reporting import build_pdf_report
+from decepticon_fusion.research_api import register_research_routes
+from decepticon_fusion.research_tools import inspect_artifact
 
 INFERENCE_STREAM_HEARTBEAT_SECONDS = 0.5
+MAX_BACKUP_UPLOAD_BYTES = 512 * 1024 * 1024
 
 
 class CreateEngagementRequest(BaseModel):
@@ -104,6 +113,16 @@ class ExternalDestinationRequest(BaseModel):
     confirm_external_egress: bool = False
 
 
+class SetupAcknowledgementRequest(BaseModel):
+    accepted: bool
+
+
+class LocalBenchmarkRequest(BaseModel):
+    provider_name: str = Field(min_length=1, max_length=120)
+    model_id: str = Field(min_length=1, max_length=240)
+    runs: int = Field(default=1, ge=1, le=3)
+
+
 _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -147,6 +166,10 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   .notice { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 8px 0; }
   .provider-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
   .provider-row:last-child { border-bottom: 0; }
+  .setup-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 18px; background: rgba(3, 8, 14, .92); }
+  .setup-overlay[hidden] { display: none; }
+  .setup-dialog { width: min(760px, 100%); max-height: 92vh; overflow: auto; box-shadow: 0 18px 60px rgba(0, 0, 0, .55); }
+  .setup-dialog h2 { margin-bottom: 8px; }
   @media (max-width: 760px) {
     body { display: block; }
     nav { width: 100%; flex-direction: row; flex-wrap: wrap; }
@@ -171,6 +194,27 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 </nav>
 <main>
   <div id="app-status" role="status" aria-live="polite"></div>
+  <div id="setup-wizard" class="setup-overlay" role="dialog" aria-modal="true" aria-labelledby="setup-title" hidden>
+    <div class="card setup-dialog">
+      <h2 id="setup-title">First-run local setup</h2>
+      <p class="notice">This guided check does not download data or models, contact providers, or change model weights. It records your acknowledgement in the local workspace.</p>
+      <ol class="notice">
+        <li>Confirm you will use Fusion only for authorized defensive work.</li>
+        <li>Review the local workspace and SQLite databases shown below.</li>
+        <li>Configure a local provider and model roles in AI Models if needed.</li>
+        <li>Create a backup or restore into a separate workspace when required.</li>
+        <li>Run the local smoke checks; they do not contact a model provider.</li>
+      </ol>
+      <pre id="setup-health">Loading local workspace status...</pre>
+      <div class="row">
+        <button class="btn" id="setup-open-models" type="button">Open AI Models</button>
+        <button class="btn" id="setup-run-smoke" type="button">Run local smoke checks</button>
+      </div>
+      <pre id="setup-smoke-result">Smoke checks have not run.</pre>
+      <label class="check-field"><input id="setup-ack" type="checkbox"> I confirm authorized defensive use, local data handling, and explicit approval before any external egress.</label>
+      <div class="row"><button class="btn" id="setup-complete" type="button" disabled>Save acknowledgement and continue</button></div>
+    </div>
+  </div>
   <div class="row">
     <label class="field" for="current-engagement">Current engagement
       <select id="current-engagement"></select>
@@ -180,6 +224,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     <h2>System Overview</h2>
     <div class="grid" id="overview-cards"></div>
     <div class="card"><div class="label">Hardware &amp; Resource Profile</div><pre id="hw-json">Loading...</pre></div>
+    <div class="card"><div class="label">Live process and model performance</div><pre id="performance-json">Loading local metrics...</pre></div>
   </section>
   <section id="engagements" class="page">
     <h2>Authorised Engagements</h2>
@@ -251,16 +296,38 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
       <pre id="inference-result">Select a provider and enter a model ID and prompt.</pre>
     </div>
+    <div class="card">
+      <div class="label">Explicit local model benchmark</div>
+      <p class="notice">Runs a fixed benign prompt against the selected local model only. This starts model inference on your computer; it does not download a model or evaluate model weights. Token speed uses provider counts when available and an approximate text-size estimate otherwise.</p>
+      <button class="btn" id="benchmark-local-model" type="button">Run one local benchmark</button>
+      <pre id="model-benchmark-result">No benchmark run.</pre>
+    </div>
     <div class="card"><pre id="models-json">Loading...</pre></div>
   </section>
   <section id="agents" class="page">
     <h2>Specialists, Playbooks &amp; Tool Catalogue</h2>
     <p class="notice">Registered adapters and catalog entries below are local configuration, not proof that an external ARTEX, Shannon, Docker, WSL2, or MCP service is installed or running. External service health checks are not implemented.</p>
     <div class="card"><pre id="agents-json">Loading...</pre></div>
+    <div class="card">
+      <div class="label">Capability inventory and upstream review</div>
+      <p class="notice">Upstream tools are references only: Fusion does not install, update, or execute them. Safe local equivalents are listed separately.</p>
+      <table><thead><tr><th>Capability or source</th><th>License</th><th>Status</th><th>Fusion boundary</th></tr></thead><tbody id="capability-rows"></tbody></table>
+    </div>
   </section>
   <section id="assets" class="page">
     <h2>Asset Intelligence</h2>
+    <div class="card"><div class="label">Asset relationship graph</div><div id="asset-graph" class="notice">Select an engagement to render its asset graph.</div></div>
     <div class="card"><pre id="assets-json">Select or create an engagement to inspect its asset graph.</pre></div>
+    <div class="card">
+      <div class="label">Static file metadata review (offline)</div>
+      <p class="notice">Identifies file headers, hashes, and bounded APK archive metadata. The file is not executed, extracted, decompiled, or retained. Static identification does not establish that a file is safe.</p>
+      <div class="row">
+        <input type="file" id="artifact-file" aria-label="Choose a file for static metadata review">
+        <label class="check-field"><input id="artifact-save-evidence" type="checkbox"> Save the report hash and metadata to the selected engagement</label>
+        <button class="btn" id="inspect-artifact">Inspect file metadata</button>
+      </div>
+      <pre id="artifact-result">Choose a file. No file is retained unless you save its metadata as evidence.</pre>
+    </div>
     <div class="card">
       <div class="label">API specification review (offline)</div>
       <p class="notice">OpenAPI, Swagger or Postman, parsed on this computer. No requests are sent and declared hosts are not added to any authorised scope.</p>
@@ -290,15 +357,45 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
         <input id="kb-dataset" placeholder="Dataset name" aria-label="Dataset name">
         <input id="kb-licence" placeholder="Licence, or unverified" aria-label="Licence">
         <input id="kb-source" placeholder="Source URL (optional)" aria-label="Source URL">
+        <input id="kb-licence-url" placeholder="Publisher licence reference (optional)" aria-label="Publisher licence reference">
         <input type="file" id="kb-file" accept=".txt,.md,.log,.json,.jsonl,.csv,.yaml,.yml,.rst">
         <button class="btn" id="kb-import">Import</button>
       </div>
+      <div class="row">
+        <input id="kb-provenance-note" maxlength="1000" placeholder="Provenance notes (publisher, capture date, handling)">
+        <label class="check-field"><input id="kb-licence-reviewed" type="checkbox"> I reviewed the publisher licence reference</label>
+      </div>
+      <p class="notice">A reviewed flag records your declaration and reference; Fusion does not fetch or verify licence terms. Do not redistribute a dataset until its individual terms are checked.</p>
       <pre id="kb-import-result">No document imported in this session.</pre>
+    </div>
+    <div class="card">
+      <div class="label">Import a sanitized defensive research report</div>
+      <p class="notice">Manual, offline import only. Do not use Fusion to query accounts or crawl sites. Common email/phone patterns are redacted before indexing; names and other identifiers require your review. The unredacted source is not retained; sanitized text is indexed locally.</p>
+      <div class="row">
+        <select id="research-report-tool" aria-label="Report source">
+          <option value="manual">Operator-provided report</option>
+          <option value="sherlock">Sherlock report</option>
+          <option value="crosslinked">CrossLinked report</option>
+          <option value="holehe">Holehe report</option>
+          <option value="pryingdeep">Prying Deep report</option>
+        </select>
+        <input id="research-report-dataset" placeholder="Dataset name">
+        <input id="research-report-licence" placeholder="Licence, or unverified">
+        <input id="research-report-source" placeholder="Report provenance URL (optional)">
+        <input id="research-report-licence-url" placeholder="Publisher licence reference (optional)">
+        <input type="file" id="research-report-file" accept=".json,.jsonl,.csv,.txt,.md,.yaml,.yml,.rst,.log">
+        <button class="btn" id="research-report-import" type="button">Import sanitized report</button>
+      </div>
+      <div class="row">
+        <label class="check-field"><input id="research-report-authorized" type="checkbox"> I have authority to process this report</label>
+        <label class="check-field"><input id="research-report-identifiers" type="checkbox"> I reviewed the report for direct identifiers</label>
+      </div>
+      <pre id="research-report-result">No report imported in this session.</pre>
     </div>
     <div class="card">
       <div class="label">Imported datasets</div>
       <p class="notice" id="kb-storage">Loading...</p>
-      <table><thead><tr><th>Name</th><th>Licence</th><th>Documents</th><th>Indexing</th><th>Actions</th></tr></thead><tbody id="kb-datasets"></tbody></table>
+       <table><thead><tr><th>Name</th><th>Licence and review</th><th>Documents</th><th>Indexing</th><th>Actions</th></tr></thead><tbody id="kb-datasets"></tbody></table>
       <pre id="kb-detail">Choose Sources to see files, hashes and quality warnings.</pre>
     </div>
     <div class="card">
@@ -308,7 +405,8 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="label">Security log analysis (not stored)</div>
-      <div class="row"><input type="file" id="kb-log" accept=".log,.txt,.json,.jsonl,.csv"><button class="btn" id="kb-analyze">Analyze log</button><button class="btn" id="kb-guidance">Secure coding and remediation</button><button class="btn" id="kb-evaluate">Evaluate rules</button><button class="btn" id="kb-evaluate-model">Evaluate local model</button></div>
+      <div class="row"><input type="file" id="kb-log" accept=".log,.txt,.json,.jsonl,.csv"><button class="btn" id="kb-analyze">Analyze log</button><button class="btn" id="kb-guidance">Secure coding and remediation</button><button class="btn" id="kb-evaluate">Evaluate rules</button><button class="btn" id="kb-evaluate-model">Evaluate local model</button><button class="btn" id="kb-evaluate-retrieval">Evaluate keyword retrieval</button><button class="btn" id="kb-evaluate-semantic">Evaluate local semantic retrieval</button></div>
+      <p class="notice">Evaluations use fixed synthetic fixtures. Local model buttons make explicit loopback inference requests; they do not use imported documents or change model weights.</p>
       <pre id="kb-analysis">Heuristic results to verify.</pre>
     </div>
     <div class="card">
@@ -331,11 +429,20 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   </section>
   <section id="reports" class="page">
     <h2>Reports (Markdown / JSON / SARIF)</h2>
-    <div class="card"><p class="notice">Report content is generated from the selected engagement and its local findings. PDF export is unavailable. Backup restore is available through the CLI into a new or empty workspace.</p><pre id="reports-json">Select or create an engagement to export reports.</pre></div>
+    <div class="card">
+      <p class="notice">Reports are generated from the selected engagement and its local findings. PDF uses a built-in local exporter; glyphs outside Windows-1252 are replaced.</p>
+      <div class="row">
+        <button class="btn report-download" data-format="markdown" type="button">Download Markdown</button>
+        <button class="btn report-download" data-format="json" type="button">Download JSON</button>
+        <button class="btn report-download" data-format="sarif" type="button">Download SARIF</button>
+        <button class="btn report-download" data-format="pdf" type="button">Download PDF</button>
+      </div>
+      <pre id="reports-json">Select or create an engagement to export reports.</pre>
+    </div>
   </section>
   <section id="activity" class="page">
     <h2>Activity &amp; Logs</h2>
-    <p class="notice">This view shows persisted local control-plane and privacy audit records. Provider token and latency totals are aggregate metrics; per-token speed and time-to-first-token are not currently measured.</p>
+    <p class="notice">This view shows persisted local control-plane and privacy audit records. Streaming requests record time-to-first-token; token speed uses provider counts when available and an approximate text-size estimate otherwise.</p>
     <div class="card"><pre id="activity-json">Loading local audit history...</pre></div>
   </section>
   <section id="privacy" class="page">
@@ -347,12 +454,17 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="card"><pre id="privacy-json">Loading...</pre></div>
     <div class="card">
       <div class="label">Local workspace backup</div>
-      <p>Backups stay in this computer's workspace. Restore is CLI-only and requires a new or empty destination; it never overwrites existing data.</p>
+      <p>Backups stay in this computer's workspace. Restore creates a separate new workspace and never overwrites or switches the current workspace.</p>
       <div class="row">
         <button class="btn" id="create-backup">Create Backup</button>
         <div id="backup-download"></div>
       </div>
       <pre id="backup-json">No backup created in this session.</pre>
+      <div class="row">
+        <input type="file" id="restore-archive" accept=".zip,application/zip" aria-label="Choose a Fusion backup archive">
+        <button class="btn" id="restore-backup" type="button">Restore to a separate workspace</button>
+      </div>
+      <pre id="restore-json">Choose a local Fusion backup archive to restore separately.</pre>
     </div>
     <div class="card">
       <div class="label">HYBRID approved HTTPS origins</div>
@@ -370,6 +482,7 @@ let currentEngId = null;
 let privacyMode = 'local_only';
 let modelCatalogData = null;
 let activeInference = null;
+let setupDeferred = false;
 const statusNode = document.getElementById('app-status');
 function showStatus(message) {
   statusNode.textContent = message;
@@ -396,6 +509,8 @@ async function api(path, options = {}) {
 async function refreshAll() {
   try {
     const ov = await api('/api/overview');
+    const setup = await api('/api/setup');
+    renderSetupWizard(setup);
     privacyMode = ov.privacy_mode || privacyMode;
     const cards = [
       ['Privacy Mode', privacyMode],
@@ -409,6 +524,9 @@ async function refreshAll() {
       ['Dedicated VRAM', ov.hardware.gpu_name
         ? `${ov.hardware.free_vram_mb} / ${ov.hardware.dedicated_vram_mb} MB free`
         : 'Not detected'],
+      ['GPU Utilization', ov.hardware.gpu_utilization_percent === null
+        ? 'Not reported' : `${ov.hardware.gpu_utilization_percent}%`],
+      ['Fusion Process RAM', `${ov.hardware.process_rss_mb} MiB`],
       ['Active Inference', ov.active_inference_count],
       ['Recorded Model Requests', ov.model_usage.total_requests]
     ];
@@ -426,6 +544,7 @@ async function refreshAll() {
     });
     document.getElementById('overview-cards').replaceChildren(...cardNodes);
     document.getElementById('hw-json').textContent = JSON.stringify({hardware: ov.hardware, pressure: ov.memory_pressure}, null, 2);
+    document.getElementById('performance-json').textContent = JSON.stringify(ov.performance, null, 2);
 
     const engs = await api('/api/engagements');
     renderEngagementSelector(engs);
@@ -456,20 +575,172 @@ async function refreshAll() {
     renderProviderStatuses(models.providers || []);
     renderModelConfiguration(models);
     document.getElementById('agents-json').textContent = JSON.stringify(await api('/api/agents'), null, 2);
+    renderCapabilityInventory(await api('/api/research/capabilities'));
     document.getElementById('activity-json').textContent = JSON.stringify(await api('/api/activity'), null, 2);
     const privacy = await api('/api/privacy');
     document.getElementById('privacy-json').textContent = JSON.stringify(privacy, null, 2);
     renderApprovedDestinations(privacy.approved_external_destinations || []);
     if (currentEngId) {
       const id = encodeURIComponent(String(currentEngId));
-      document.getElementById('assets-json').textContent = JSON.stringify(await api(`/api/assets/${id}`), null, 2);
+      const graph = await api(`/api/assets/${id}`);
+      document.getElementById('assets-json').textContent = JSON.stringify(graph, null, 2);
+      renderAssetGraph(graph);
       document.getElementById('findings-json').textContent = JSON.stringify(await api(`/api/findings/${id}`), null, 2);
       document.getElementById('reports-json').textContent = JSON.stringify(await api(`/api/reports/${id}`), null, 2);
+    } else {
+      renderAssetGraph(null);
     }
     showStatus('');
   } catch (error) {
     showError(error);
   }
+}
+function renderCapabilityInventory(data) {
+  const body = document.getElementById('capability-rows');
+  const rows = [];
+  for (const item of data.local_capabilities || []) {
+    const row = document.createElement('tr');
+    for (const value of [item.name, 'Fusion-owned', item.status, item.description]) {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    rows.push(row);
+  }
+  for (const item of data.upstream_reviews || []) {
+    const row = document.createElement('tr');
+    for (const value of [item.name, item.license, item.status, item.safe_boundary]) {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    rows.push(row);
+  }
+  body.replaceChildren(...rows);
+}
+function renderAssetGraph(graph) {
+  const container = document.getElementById('asset-graph');
+  const assetEntries = Object.entries((graph && graph.assets) || {}).slice(0, 36);
+  if (!assetEntries.length) {
+    container.textContent = 'No assets are recorded in this engagement yet.';
+    return;
+  }
+  const width = 900;
+  const columns = Math.min(4, assetEntries.length);
+  const rows = Math.ceil(assetEntries.length / columns);
+  const height = Math.max(150, rows * 116);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Local asset relationships for the selected engagement');
+  svg.setAttribute('width', '100%');
+  svg.style.maxHeight = '620px';
+  svg.style.background = '#0d131b';
+  const positions = new Map();
+  assetEntries.forEach(([id], index) => {
+    const x = 24 + (index % columns) * (width - 180) / Math.max(1, columns - 1);
+    const y = 30 + Math.floor(index / columns) * 116;
+    positions.set(id, {x, y});
+  });
+  for (const edge of (graph.edges || [])) {
+    const source = positions.get(edge.source_asset_id);
+    const target = positions.get(edge.target_asset_id);
+    if (!source || !target) continue;
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', String(source.x + 124));
+    line.setAttribute('y1', String(source.y + 36));
+    line.setAttribute('x2', String(target.x));
+    line.setAttribute('y2', String(target.y + 36));
+    line.setAttribute('stroke', '#426176');
+    line.setAttribute('stroke-width', '2');
+    svg.appendChild(line);
+    const relation = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    relation.setAttribute('x', String((source.x + target.x + 124) / 2));
+    relation.setAttribute('y', String((source.y + target.y + 72) / 2 - 4));
+    relation.setAttribute('fill', '#8b9bb4');
+    relation.setAttribute('font-size', '11');
+    relation.textContent = String(edge.relation || 'related');
+    svg.appendChild(relation);
+  }
+  for (const [id, asset] of assetEntries) {
+    const pos = positions.get(id);
+    const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.setAttribute('x', String(pos.x));
+    rect.setAttribute('y', String(pos.y));
+    rect.setAttribute('width', '124');
+    rect.setAttribute('height', '72');
+    rect.setAttribute('rx', '8');
+    rect.setAttribute('fill', '#13283a');
+    rect.setAttribute('stroke', '#00e5ff');
+    group.appendChild(rect);
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    title.setAttribute('x', String(pos.x + 9));
+    title.setAttribute('y', String(pos.y + 24));
+    title.setAttribute('fill', '#00e5ff');
+    title.setAttribute('font-size', '11');
+    title.textContent = String(asset.kind || 'asset').slice(0, 18);
+    group.appendChild(title);
+    const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    label.setAttribute('x', String(pos.x + 9));
+    label.setAttribute('y', String(pos.y + 46));
+    label.setAttribute('fill', '#e2e8f0');
+    label.setAttribute('font-size', '10');
+    label.textContent = String(asset.identifier || id).slice(0, 20);
+    group.appendChild(label);
+    const description = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    description.textContent = `${asset.kind || 'asset'}: ${asset.identifier || id}`;
+    group.appendChild(description);
+    svg.appendChild(group);
+  }
+  const note = document.createElement('div');
+  note.className = 'notice';
+  note.textContent = assetEntries.length === 36 && Object.keys(graph.assets || {}).length > 36
+    ? 'Showing the first 36 assets; the JSON view contains the full graph.'
+    : `${assetEntries.length} assets, ${(graph.edges || []).length} relationships. View only; no scope is added.`;
+  container.replaceChildren(svg, note);
+}
+function renderSetupWizard(status) {
+  const wizard = document.getElementById('setup-wizard');
+  const assignments = Object.entries(status.role_assignments || {});
+  const databases = (status.databases || []).map(db => `${db.name}: ${db.exists ? `${(db.bytes / 1048576).toFixed(2)} MiB` : 'missing'}`);
+  document.getElementById('setup-health').textContent = JSON.stringify({
+    workspace_path: status.workspace_path,
+    privacy_mode: status.privacy_mode,
+    sqlite_databases: databases,
+    enabled_local_providers: status.local_providers,
+    assigned_model_roles: assignments,
+    local_backups: status.backup_count,
+  }, null, 2);
+  const complete = Boolean(status.acknowledged_at);
+  wizard.hidden = complete || setupDeferred;
+  if (!complete && !setupDeferred && !wizard.dataset.focused) {
+    wizard.dataset.focused = 'true';
+    document.getElementById('setup-ack').focus();
+  }
+}
+async function runSetupSmoke() {
+  const output = document.getElementById('setup-smoke-result');
+  output.textContent = 'Running local checks; no providers are contacted...';
+  try {
+    output.textContent = JSON.stringify(await api('/api/setup/smoke', {method: 'POST'}), null, 2);
+  } catch (error) {
+    output.textContent = 'Local smoke checks failed.';
+    showError(error);
+  }
+}
+async function saveSetupAcknowledgement() {
+  try {
+    await api('/api/setup/complete', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({accepted: document.getElementById('setup-ack').checked}),
+    });
+    setupDeferred = false;
+    document.getElementById('setup-wizard').hidden = true;
+    await refreshAll();
+    showStatus('Local setup acknowledgement saved.');
+  } catch (error) { showError(error); }
 }
 function renderEngagementSelector(engagements) {
   const select = document.getElementById('current-engagement');
@@ -931,6 +1202,28 @@ async function runInference() {
     cancelButton.disabled = true;
   }
 }
+async function runLocalBenchmark() {
+  const provider_name = document.getElementById('infer-provider').value;
+  const model_id = document.getElementById('infer-model').value.trim();
+  const output = document.getElementById('model-benchmark-result');
+  if (!provider_name || !model_id) {
+    showStatus('Select a provider and enter its local model ID.');
+    return;
+  }
+  if (!window.confirm('Run one fixed benign prompt on this local model? This uses your computer for inference.')) return;
+  output.textContent = 'Running the fixed local benchmark...';
+  try {
+    output.textContent = JSON.stringify(await api('/api/models/benchmark', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({provider_name, model_id, runs: 1}),
+    }), null, 2);
+    await refreshAll();
+  } catch (error) {
+    output.textContent = 'Benchmark was refused or the provider failed.';
+    showError(error);
+  }
+}
 async function cancelInference() {
   if (!activeInference) return;
   const current = activeInference;
@@ -943,6 +1236,37 @@ async function cancelInference() {
     });
   } catch (_) { /* Aborting the stream still releases the browser request. */ }
   current.controller.abort();
+}
+async function inspectArtifact() {
+  const file = document.getElementById('artifact-file').files[0];
+  const saveEvidence = document.getElementById('artifact-save-evidence').checked;
+  const output = document.getElementById('artifact-result');
+  if (!file) { showStatus('Choose a file first.'); return; }
+  if (file.size > 25 * 1048576) { showStatus('File exceeds the 25 MiB limit.'); return; }
+  if (saveEvidence && !currentEngId) { showStatus('Select an engagement before saving evidence.'); return; }
+  output.textContent = 'Inspecting file metadata locally...';
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 32768) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+    }
+    const result = await api('/api/research/inspect-artifact', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        filename: file.name,
+        content_base64: btoa(binary),
+        save_evidence: saveEvidence,
+        engagement_id: saveEvidence ? currentEngId : null,
+      }),
+    });
+    output.textContent = JSON.stringify(result, null, 2);
+    showStatus(saveEvidence ? 'Metadata report saved; the original file was not retained.' : 'Metadata review finished; the original file was not retained.');
+  } catch (error) {
+    output.textContent = 'Inspection failed.';
+    showError(error);
+  }
 }
 async function analyzeSpec() {
   const file = document.getElementById('spec-file').files[0];
@@ -984,7 +1308,7 @@ async function refreshKnowledge() {
   data.datasets.forEach(item => {
     const row = document.createElement('tr');
     kbCell(row, item.name);
-    kbCell(row, item.licence);
+    kbCell(row, `${item.licence}${item.licence_reviewed ? ' (operator reviewed)' : ' (unverified)'}`);
     kbCell(row, `${item.documents} (${item.chunks} chunks)`);
     const state = item.indexing ? 'Embedding' : item.embed_error ? 'Failed: ' + item.embed_error :
       item.embedding_interrupted ? 'Interrupted; resume available' :
@@ -1037,8 +1361,27 @@ function kbImport() {
   if (!file || !dataset || !licence) { showStatus('Dataset name, licence and file are required.'); return; }
   if (file.size > 5 * 1048576) { showStatus('File exceeds the 5 MiB limit.'); return; }
   kbRun('kb-import-result', async () => kbPost('/api/knowledge/import', {
-    dataset, licence, filename: file.name,
+    dataset, licence, licence_url: document.getElementById('kb-licence-url').value.trim(),
+    provenance_note: document.getElementById('kb-provenance-note').value.trim(),
+    licence_reviewed: document.getElementById('kb-licence-reviewed').checked,
+    filename: file.name,
     source_url: document.getElementById('kb-source').value.trim(), content: await file.text(),
+  }));
+}
+function kbImportResearchReport() {
+  const file = document.getElementById('research-report-file').files[0];
+  if (!file) { showStatus('Choose a text report file first.'); return; }
+  if (file.size > 5 * 1048576) { showStatus('Report exceeds the 5 MiB limit.'); return; }
+  kbRun('research-report-result', async () => kbPost('/api/research/import-report', {
+    source_tool: document.getElementById('research-report-tool').value,
+    dataset: document.getElementById('research-report-dataset').value.trim(),
+    licence: document.getElementById('research-report-licence').value.trim(),
+    licence_url: document.getElementById('research-report-licence-url').value.trim(),
+    source_url: document.getElementById('research-report-source').value.trim(),
+    filename: file.name,
+    content: await file.text(),
+    authorized_use_confirmed: document.getElementById('research-report-authorized').checked,
+    direct_identifiers_reviewed: document.getElementById('research-report-identifiers').checked,
   }));
 }
 function kbQuery(path) {
@@ -1093,6 +1436,51 @@ async function createBackup() {
     link.textContent = 'Download local backup';
     document.getElementById('backup-download').replaceChildren(link);
     showStatus('Backup saved to the local workspace.');
+  } catch (error) { showError(error); }
+}
+async function restoreBackup() {
+  const file = document.getElementById('restore-archive').files[0];
+  const output = document.getElementById('restore-json');
+  if (!file) { showStatus('Choose a local backup archive first.'); return; }
+  if (file.size > 512 * 1048576) { showStatus('Backup upload exceeds the 512 MiB limit.'); return; }
+  if (!window.confirm('Restore this backup into a new, separate workspace? The current workspace will not change.')) return;
+  output.textContent = 'Restoring into a separate workspace...';
+  try {
+    const restored = await api('/api/backups/restore', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/zip'},
+      body: file,
+    });
+    output.textContent = JSON.stringify(restored, null, 2);
+    showStatus('Backup restored separately. The current workspace remains active.');
+  } catch (error) {
+    output.textContent = 'Backup restore was refused.';
+    showError(error);
+  }
+}
+async function downloadReport(format) {
+  if (!currentEngId) { showStatus('Select an engagement before downloading its report.'); return; }
+  const id = encodeURIComponent(String(currentEngId));
+  try {
+    let blob;
+    let extension = format;
+    if (format === 'pdf') {
+      const response = await fetch(`/api/reports/${id}/pdf`, {credentials: 'same-origin'});
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      blob = await response.blob();
+    } else {
+      const bundle = await api(`/api/reports/${id}`);
+      const mime = format === 'json' || format === 'sarif' ? 'application/json' : 'text/markdown';
+      blob = new Blob([bundle[format] || ''], {type: `${mime};charset=utf-8`});
+      extension = format === 'markdown' ? 'md' : format;
+    }
+    const anchor = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    anchor.href = url;
+    anchor.download = `Fusion-${String(currentEngId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80)}.${extension}`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    showStatus(`${format.toUpperCase()} report downloaded.`);
   } catch (error) { showError(error); }
 }
 function renderApprovedDestinations(destinations) {
@@ -1179,13 +1567,16 @@ document.getElementById('assignment-role').addEventListener('change', selectAssi
 document.getElementById('assignment-model').addEventListener('change', updateAssignmentContext);
 document.getElementById('assign-model').addEventListener('click', assignModel);
 document.getElementById('run-inference').addEventListener('click', runInference);
+document.getElementById('benchmark-local-model').addEventListener('click', runLocalBenchmark);
 document.getElementById('cancel-inference').addEventListener('click', cancelInference);
 document.getElementById('analyze-spec').addEventListener('click', analyzeSpec);
+document.getElementById('inspect-artifact').addEventListener('click', inspectArtifact);
 document.getElementById('kb-filter').addEventListener('input', event => {
   const needle = event.target.value.toLowerCase();
   document.querySelectorAll('#kb-catalogue tr').forEach(row => { row.hidden = !row.textContent.toLowerCase().includes(needle); });
 });
 document.getElementById('kb-import').addEventListener('click', kbImport);
+document.getElementById('research-report-import').addEventListener('click', kbImportResearchReport);
 document.getElementById('kb-search').addEventListener('click', () => kbQuery('/api/knowledge/search'));
 document.getElementById('kb-ask').addEventListener('click', () => kbQuery('/api/knowledge/ask'));
 document.getElementById('kb-analyze').addEventListener('click', kbAnalyze);
@@ -1194,10 +1585,26 @@ document.getElementById('kb-score-cvss').addEventListener('click', kbScoreCvss);
 document.getElementById('kb-guidance').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/guidance')));
 document.getElementById('kb-evaluate').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate', {method: 'POST'})));
 document.getElementById('kb-evaluate-model').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate?use_model=true', {method: 'POST'})));
+document.getElementById('kb-evaluate-retrieval').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate-retrieval', {method: 'POST'})));
+document.getElementById('kb-evaluate-semantic').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate-retrieval?use_local_embeddings=true', {method: 'POST'})));
 document.querySelector('[data-page="knowledge"]').addEventListener('click', () => refreshKnowledge().catch(showError));
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);
 document.getElementById('create-backup').addEventListener('click', createBackup);
+document.getElementById('restore-backup').addEventListener('click', restoreBackup);
+document.querySelectorAll('.report-download').forEach(button => {
+  button.addEventListener('click', () => downloadReport(button.dataset.format));
+});
+document.getElementById('setup-ack').addEventListener('change', event => {
+  document.getElementById('setup-complete').disabled = !event.target.checked;
+});
+document.getElementById('setup-complete').addEventListener('click', saveSetupAcknowledgement);
+document.getElementById('setup-run-smoke').addEventListener('click', runSetupSmoke);
+document.getElementById('setup-open-models').addEventListener('click', () => {
+  setupDeferred = true;
+  document.getElementById('setup-wizard').hidden = true;
+  showPage('models', document.querySelector('[data-page="models"]'));
+});
 document.getElementById('approve-origin').addEventListener('click', approveExternalOrigin);
 document.getElementById('apply-privacy-mode').addEventListener('click', setPrivacyMode);
 window.addEventListener('pagehide', () => {
@@ -1279,6 +1686,90 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
     def favicon() -> Response:
         return Response(status_code=204)
 
+    @app.get("/api/setup")
+    def setup_status() -> dict[str, Any]:
+        database_names = ("control_plane.db", "memory.db", "knowledge.db", "evidence.db")
+        database_paths = [
+            cp.layout.databases / name if name != "evidence.db" else cp.layout.evidence / name
+            for name in database_names
+        ]
+        local_providers = [
+            item.name for item in cp.model_router.list_profiles() if item.is_local and item.enabled
+        ]
+        return {
+            "acknowledged_at": cp.first_run_acknowledged_at(),
+            "workspace_path": str(cp.workspace_dir),
+            "privacy_mode": cp.egress.mode.value,
+            "databases": [
+                {
+                    "name": path.name,
+                    "exists": path.is_file(),
+                    "bytes": path.stat().st_size if path.is_file() else 0,
+                }
+                for path in database_paths
+            ],
+            "local_providers": local_providers,
+            "role_assignments": cp.model_router.get_role_assignments(),
+            "backup_count": sum(1 for path in cp.layout.backups.glob("*.zip") if path.is_file()),
+        }
+
+    @app.post("/api/setup/smoke")
+    def run_local_smoke_checks() -> dict[str, Any]:
+        checks: list[dict[str, Any]] = []
+        paths = (
+            cp.layout.databases / "control_plane.db",
+            cp.layout.databases / "memory.db",
+            cp.layout.databases / "knowledge.db",
+            cp.layout.evidence / "evidence.db",
+        )
+        for path in paths:
+            try:
+                connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+                try:
+                    result = connection.execute("PRAGMA integrity_check").fetchone()
+                finally:
+                    connection.close()
+                checks.append(
+                    {
+                        "name": f"sqlite:{path.name}",
+                        "passed": bool(path.is_file() and result and result[0] == "ok"),
+                        "result": result[0] if result else "no result",
+                    }
+                )
+            except sqlite3.Error as exc:
+                checks.append({"name": f"sqlite:{path.name}", "passed": False, "result": str(exc)})
+
+        log_result = analyze_log("Failed password for demo from 192.0.2.10 port 50000")
+        checks.append(
+            {
+                "name": "defensive-log-classifier",
+                "passed": "authentication_failure" in log_result["totals"],
+                "result": "synthetic fixture classified locally",
+            }
+        )
+        artifact_result = inspect_artifact("smoke.txt", b"Fusion local metadata smoke fixture")
+        checks.append(
+            {
+                "name": "static-artifact-hash",
+                "passed": len(artifact_result["sha256"]) == 64 and not artifact_result["executed"],
+                "result": "synthetic bytes inspected without execution",
+            }
+        )
+        return {
+            "passed": all(item["passed"] for item in checks),
+            "external_requests": 0,
+            "model_requests": 0,
+            "checks": checks,
+        }
+
+    @app.post("/api/setup/complete")
+    def complete_setup(req: SetupAcknowledgementRequest) -> dict[str, str]:
+        if not req.accepted:
+            raise HTTPException(
+                status_code=409, detail="explicit setup acknowledgement is required"
+            )
+        return {"acknowledged_at": cp.acknowledge_first_run()}
+
     @app.get("/api/overview")
     def overview() -> dict[str, Any]:
         hw = HardwareDetector.detect(str(cp.workspace_dir))
@@ -1293,6 +1784,7 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             if hw.total_ram_gb > 0
             else None
         )
+        hardware["process_rss_mb"] = round(psutil.Process().memory_info().rss / (1024**2), 1)
         usage = cp.model_router.usage_snapshot()
         usage_totals = {
             "prompt_tokens": sum(int(value.get("prompt_tokens", 0)) for value in usage.values()),
@@ -1315,6 +1807,21 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             "hardware": hardware,
             "active_inference_count": cp.model_router.active_inference_count(),
             "model_usage": usage_totals,
+            "performance": {
+                "process_rss_mb": hardware["process_rss_mb"],
+                "system_ram_used_percent": hardware["ram_used_percent"],
+                "gpu_utilization_percent": hw.gpu_utilization_percent,
+                "used_vram_mb": hw.used_vram_mb,
+                "last_stream_metrics": {
+                    name: {
+                        "ttft_ms": value.get("last_stream_ttft_ms"),
+                        "tokens_per_second": value.get("last_stream_tokens_per_second"),
+                        "streamed_requests": value.get("streamed_requests", 0),
+                    }
+                    for name, value in usage.items()
+                    if value.get("last_stream_ttft_ms") is not None
+                },
+            },
             "role_assignments": cp.model_router.get_role_assignments(),
             "memory_pressure": pressure.model_dump(mode="json"),
         }
@@ -1380,6 +1887,9 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
                         "estimated_cost_usd": usage.estimated_cost_usd,
                         "total_requests": usage.total_requests,
                         "last_latency_ms": usage.last_latency_ms,
+                        "streamed_requests": usage.streamed_requests,
+                        "last_stream_ttft_ms": usage.last_stream_ttft_ms,
+                        "last_stream_tokens_per_second": usage.last_stream_tokens_per_second,
                     },
                 }
             )
@@ -1523,6 +2033,83 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
                 detail=f"provider request failed ({type(exc).__name__})",
             ) from exc
         return result.model_dump(mode="json")
+
+    @app.post("/api/models/benchmark")
+    def benchmark_local_model(req: LocalBenchmarkRequest) -> dict[str, Any]:
+        profile = next(
+            (
+                item
+                for item in cp.model_router.list_profiles()
+                if item.name == req.provider_name and item.enabled
+            ),
+            None,
+        )
+        if profile is None:
+            raise HTTPException(status_code=404, detail="enabled provider not found")
+        if not profile.is_local or not is_local_destination(profile.resolved_base_url()):
+            raise HTTPException(
+                status_code=409,
+                detail="benchmark is restricted to a provider with a loopback address",
+            )
+
+        prompt = (
+            "In one short sentence, explain why parameterized SQL queries protect "
+            "application data. This is a benign defensive benchmark; do not include "
+            "payloads or operational instructions."
+        )
+        measurements: list[dict[str, Any]] = []
+        try:
+            for _ in range(req.runs):
+                events = cp.model_router.stream_infer(
+                    request_id=str(uuid4()),
+                    profile_name=profile.name,
+                    model_id=req.model_id,
+                    prompt=prompt,
+                    classification=DataClassification.PUBLIC,
+                    temperature=0.0,
+                    max_tokens=96,
+                )
+                final_result = None
+                for event in events:
+                    if event["type"] == "error":
+                        raise RuntimeError(event.get("message", "local provider failed"))
+                    if event["type"] == "done":
+                        final_result = event["result"]
+                if final_result is None:
+                    raise RuntimeError("local model ended without a result")
+                measurements.append(
+                    {
+                        "latency_ms": final_result["latency_ms"],
+                        "time_to_first_token_ms": final_result["time_to_first_token_ms"],
+                        "tokens_per_second": final_result["tokens_per_second"],
+                        "prompt_tokens": final_result["prompt_tokens"],
+                        "completion_tokens": final_result["completion_tokens"],
+                    }
+                )
+        except (PermissionError, ValueError) as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        hardware = HardwareDetector.detect(str(cp.workspace_dir))
+        return {
+            "provider": profile.name,
+            "model": req.model_id,
+            "runs": measurements,
+            "average_latency_ms": round(
+                sum(item["latency_ms"] for item in measurements) / len(measurements), 2
+            ),
+            "hardware_after": {
+                "ram_available_gb": hardware.available_ram_gb,
+                "process_rss_mb": round(psutil.Process().memory_info().rss / (1024**2), 1),
+                "gpu_name": hardware.gpu_name,
+                "gpu_utilization_percent": hardware.gpu_utilization_percent,
+                "used_vram_mb": hardware.used_vram_mb,
+                "free_vram_mb": hardware.free_vram_mb,
+                "resource_profile": cp.governor.profile.name.value,
+            },
+            "note": "One local measurement is diagnostic, not a model-quality or hardware certification.",
+        }
 
     @app.post("/api/models/infer/stream")
     def infer_stream(req: InferenceStreamRequest) -> StreamingResponse:
@@ -1694,6 +2281,7 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     register_knowledge_routes(app, cp)
+    register_research_routes(app, cp)
 
     @app.get("/api/memory/search")
     def search_memory(
@@ -1730,6 +2318,60 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             raise HTTPException(status_code=500, detail=f"local backup failed: {exc}") from exc
         return {"file_name": archive.name, "bytes": archive.stat().st_size}
 
+    @app.post("/api/backups/restore")
+    async def restore_backup_route(request: Request) -> dict[str, Any]:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
+        if content_type not in {
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/octet-stream",
+        }:
+            raise HTTPException(status_code=415, detail="upload a ZIP backup archive")
+        archive_path = cp.layout.temporary / f"restore-{secrets.token_hex(12)}.zip"
+        total = 0
+        try:
+            with archive_path.open("xb") as archive:
+                async for chunk in request.stream():
+                    total += len(chunk)
+                    if total > MAX_BACKUP_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=413, detail="backup upload exceeds the 512 MiB limit"
+                        )
+                    archive.write(chunk)
+            if total == 0:
+                raise HTTPException(status_code=400, detail="backup archive is empty")
+
+            destination_root = cp.workspace_dir.parent / "restored-workspaces"
+            if destination_root.is_symlink():
+                raise HTTPException(
+                    status_code=400, detail="restore destination cannot be a symlink"
+                )
+            destination_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if destination_root.resolve().parent != cp.workspace_dir.parent.resolve():
+                raise HTTPException(
+                    status_code=400, detail="restore destination escaped the workspace parent"
+                )
+            destination = destination_root / f"Fusion-{secrets.token_hex(8)}"
+            try:
+                restored = await asyncio.to_thread(
+                    restore_workspace_backup,
+                    archive_path,
+                    destination,
+                    max_uncompressed_bytes=10 * 1024**3,
+                )
+            except (OSError, ValueError, zipfile.BadZipFile, sqlite3.Error, zlib.error) as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"backup restore refused: {exc}"
+                ) from exc
+            return {
+                "restored_workspace": str(restored),
+                "archive_bytes": total,
+                "current_workspace_changed": False,
+                "launch_command": f'decepticon-fusion --workspace "{restored}" serve',
+            }
+        finally:
+            archive_path.unlink(missing_ok=True)
+
     @app.get("/api/backups/{filename}")
     def download_backup(filename: str) -> FileResponse:
         if (
@@ -1756,6 +2398,21 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
         if engagement_id not in cp.engagements:
             raise HTTPException(status_code=404, detail="engagement not found")
         return cp.export_reports(engagement_id)
+
+    @app.get("/api/reports/{engagement_id}/pdf")
+    def get_report_pdf(engagement_id: str) -> Response:
+        if engagement_id not in cp.engagements:
+            raise HTTPException(status_code=404, detail="engagement not found")
+        try:
+            pdf = build_pdf_report(cp.export_reports(engagement_id)["markdown"])
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        safe_id = "".join(char for char in engagement_id if char.isalnum() or char in "-_")[:80]
+        return Response(
+            content=pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="Fusion-{safe_id}.pdf"'},
+        )
 
     @app.get("/api/privacy")
     def get_privacy() -> dict[str, Any]:

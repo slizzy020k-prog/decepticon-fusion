@@ -144,7 +144,9 @@ class KnowledgeStore:
             CREATE TABLE IF NOT EXISTS datasets (
                 id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, licence TEXT NOT NULL,
                 source_url TEXT NOT NULL, imported_at TEXT NOT NULL,
-                embed_model TEXT, embed_error TEXT, embedding_dimension INTEGER);
+                embed_model TEXT, embed_error TEXT, embedding_dimension INTEGER,
+                licence_url TEXT NOT NULL DEFAULT '', provenance_note TEXT NOT NULL DEFAULT '',
+                licence_reviewed INTEGER NOT NULL DEFAULT 0, licence_reviewed_at TEXT);
             CREATE TABLE IF NOT EXISTS documents (
                 id INTEGER PRIMARY KEY, dataset_id INTEGER NOT NULL
                     REFERENCES datasets(id) ON DELETE CASCADE,
@@ -164,8 +166,16 @@ class KnowledgeStore:
         dataset_columns = {
             row[1] for row in self._db.execute("PRAGMA table_info(datasets)").fetchall()
         }
-        if "embedding_dimension" not in dataset_columns:
-            self._db.execute("ALTER TABLE datasets ADD COLUMN embedding_dimension INTEGER")
+        additive_columns = {
+            "embedding_dimension": "INTEGER",
+            "licence_url": "TEXT NOT NULL DEFAULT ''",
+            "provenance_note": "TEXT NOT NULL DEFAULT ''",
+            "licence_reviewed": "INTEGER NOT NULL DEFAULT 0",
+            "licence_reviewed_at": "TEXT",
+        }
+        for column, declaration in additive_columns.items():
+            if column not in dataset_columns:
+                self._db.execute(f"ALTER TABLE datasets ADD COLUMN {column} {declaration}")
         # Backfill this additive field for Phase 4 databases so existing local
         # vectors remain searchable after the schema upgrade.
         legacy = self._db.execute(
@@ -196,25 +206,42 @@ class KnowledgeStore:
             self._db.close()
 
     def import_document(
-        self, dataset: str, name: str, text: str, *, licence: str, source_url: str = ""
+        self,
+        dataset: str,
+        name: str,
+        text: str,
+        *,
+        licence: str,
+        source_url: str = "",
+        licence_url: str = "",
+        provenance_note: str = "",
+        licence_reviewed: bool = False,
     ) -> dict[str, Any]:
         dataset, licence = dataset.strip()[:120], licence.strip()[:200]
         source_url = source_url.strip()[:500]
+        licence_url = licence_url.strip()[:500]
+        provenance_note = provenance_note.strip()[:1000]
         name = name.replace("\\", "/").rsplit("/", 1)[-1].strip()[:200]
         if not dataset or not licence:
             raise KnowledgeError("A dataset name and its licence (or 'unverified') are required")
         if not name:
             raise KnowledgeError("A document filename is required")
-        if source_url:
-            parsed_url = urlsplit(source_url)
-            if (
-                parsed_url.scheme.lower() not in {"http", "https"}
-                or not parsed_url.hostname
-                or parsed_url.username is not None
-                or parsed_url.password is not None
-                or parsed_url.fragment
-            ):
-                raise KnowledgeError("Source reference must be an HTTP(S) URL without credentials")
+        for label, reference in (
+            ("Source reference", source_url),
+            ("Licence reference", licence_url),
+        ):
+            if reference:
+                parsed_url = urlsplit(reference)
+                if (
+                    parsed_url.scheme.lower() not in {"http", "https"}
+                    or not parsed_url.hostname
+                    or parsed_url.username is not None
+                    or parsed_url.password is not None
+                    or parsed_url.fragment
+                ):
+                    raise KnowledgeError(f"{label} must be an HTTP(S) URL without credentials")
+        if licence_reviewed and not licence_url:
+            raise KnowledgeError("A publisher licence reference is required when marking reviewed")
         clean, warnings = validate_document(name, text)
         chunks = chunk_lines(clean)
         digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
@@ -224,19 +251,43 @@ class KnowledgeStore:
             if total + len(chunks) > MAX_TOTAL_CHUNKS:
                 raise KnowledgeError("Knowledge base is full; delete a dataset first")
             row = self._db.execute(
-                "SELECT id, licence, source_url FROM datasets WHERE name = ?", (dataset,)
+                "SELECT id, licence, source_url, licence_url, provenance_note,"
+                " licence_reviewed, licence_reviewed_at FROM datasets WHERE name = ?",
+                (dataset,),
             ).fetchone()
             if row is None:
                 dataset_id = self._db.execute(
-                    "INSERT INTO datasets (name, licence, source_url, imported_at) VALUES (?,?,?,?)",
-                    (dataset, licence, source_url, now),
+                    "INSERT INTO datasets"
+                    " (name, licence, source_url, imported_at, licence_url, provenance_note,"
+                    " licence_reviewed, licence_reviewed_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        dataset,
+                        licence,
+                        source_url,
+                        now,
+                        licence_url,
+                        provenance_note,
+                        int(licence_reviewed),
+                        now if licence_reviewed else None,
+                    ),
                 ).lastrowid
-            elif (row[1], row[2]) != (licence, source_url):
+            elif (row[1], row[2], row[3], row[4]) != (
+                licence,
+                source_url,
+                licence_url,
+                provenance_note,
+            ):
                 raise KnowledgeError(
-                    "This dataset already has a different licence or source; use a new name"
+                    "This dataset already has different licence or provenance details; use a new name"
                 )
             else:
                 dataset_id = row[0]
+                if licence_reviewed and not row[5]:
+                    self._db.execute(
+                        "UPDATE datasets SET licence_reviewed = 1, licence_reviewed_at = ?"
+                        " WHERE id = ?",
+                        (now, dataset_id),
+                    )
             duplicate = self._db.execute(
                 "SELECT d.name, doc.name FROM documents doc"
                 " JOIN datasets d ON d.id = doc.dataset_id"
@@ -277,6 +328,7 @@ class KnowledgeStore:
             "sha256": digest,
             "chunks": len(chunks),
             "warnings": warnings,
+            "licence_reviewed": bool(licence_reviewed or (row and row[5])),
         }
 
     def list_datasets(self) -> list[dict[str, Any]]:
@@ -286,7 +338,8 @@ class KnowledgeStore:
                 " d.embed_error, count(DISTINCT doc.id), count(c.id), count(c.vector),"
                 " coalesce(sum(length(c.text)), 0),"
                 " coalesce(sum(CASE WHEN c.id IS NOT NULL AND c.vector IS NULL THEN 1 ELSE 0 END), 0),"
-                " d.embedding_dimension"
+                " d.embedding_dimension, d.licence_url, d.provenance_note, d.licence_reviewed,"
+                " d.licence_reviewed_at"
                 " FROM datasets d LEFT JOIN documents doc ON doc.dataset_id = d.id"
                 " LEFT JOIN chunks c ON c.document_id = doc.id GROUP BY d.id ORDER BY d.name"
             ).fetchall()
@@ -318,6 +371,10 @@ class KnowledgeStore:
                         "indexed_characters": row[10],
                         "pending_chunks": row[11],
                         "embedding_dimension": row[12],
+                        "licence_url": row[13],
+                        "provenance_note": row[14],
+                        "licence_reviewed": bool(row[15]),
+                        "licence_reviewed_at": row[16],
                         "files": [
                             {
                                 "name": name,
@@ -486,7 +543,8 @@ class KnowledgeStore:
         for chunk_id in sorted(scores, key=lambda key: (-scores[key], key))[:limit]:
             with self._lock:
                 row = self._db.execute(
-                    "SELECT d.name, d.licence, d.source_url, doc.name, doc.sha256,"
+                    "SELECT d.name, d.licence, d.licence_url, d.licence_reviewed,"
+                    " d.source_url, d.provenance_note, doc.name, doc.sha256,"
                     " c.line_start, c.line_end, c.text FROM chunks c"
                     " JOIN documents doc ON doc.id = c.document_id"
                     " JOIN datasets d ON d.id = doc.dataset_id WHERE c.id = ?",
@@ -497,7 +555,10 @@ class KnowledgeStore:
             keys = (
                 "dataset",
                 "licence",
+                "licence_url",
+                "licence_reviewed",
                 "source_url",
+                "provenance_note",
                 "document",
                 "sha256",
                 "line_start",
@@ -521,6 +582,11 @@ def build_grounded_prompt(question: str, hits: list[dict[str, Any]]) -> str:
                     "document": hit["document"],
                     "lines": [hit["line_start"], hit["line_end"]],
                     "sha256": hit["sha256"],
+                    "licence": hit["licence"],
+                    "licence_url": hit["licence_url"],
+                    "licence_reviewed": hit["licence_reviewed"],
+                    "source_url": hit["source_url"],
+                    "provenance_note": hit["provenance_note"],
                 },
                 ensure_ascii=True,
                 separators=(",", ":"),
@@ -546,3 +612,90 @@ def cited_sources(answer: str, hits: list[dict[str, Any]]) -> tuple[list[int], l
     numbers = sorted({int(n) for n in re.findall(r"\[(\d{1,3})\]", answer)})
     known = {hit["citation"] for hit in hits}
     return [n for n in numbers if n in known], [n for n in numbers if n not in known]
+
+
+def evaluate_retrieval(
+    *,
+    embed: Embedder | None = None,
+    embed_model: str | None = None,
+) -> dict[str, Any]:
+    """Evaluate retrieval on small synthetic defensive documents in temporary SQLite."""
+    fixtures = (
+        (
+            "credential-hardening.md",
+            "Credential stuffing defenses use multi-factor authentication, sign-in rate limits, and account lockout review.",
+            "credential stuffing multi factor authentication rate limits",
+        ),
+        (
+            "database-safety.md",
+            "Database safety uses parameter binding and prepared statements for parameterized queries.",
+            "database parameter binding prepared statements",
+        ),
+        (
+            "evidence-handling.md",
+            "Evidence provenance includes a SHA-256 digest, collection timestamp, source reference, and retention record.",
+            "evidence provenance digest source reference retention",
+        ),
+        (
+            "dependency-updates.md",
+            "Dependency updates use a reviewed lockfile, pinned versions, signed releases, and an advisory check.",
+            "dependency update reviewed lockfile pinned versions",
+        ),
+    )
+    store = KnowledgeStore(":memory:")
+    try:
+        imported = [
+            store.import_document(
+                "synthetic-defensive-evaluation",
+                name,
+                body,
+                licence="synthetic test fixture",
+                provenance_note="Generated locally for retrieval evaluation; no external source.",
+            )
+            for name, body, _ in fixtures
+        ]
+        if embed is not None:
+            if not embed_model:
+                raise KnowledgeError(
+                    "An embedding model identifier is required for semantic evaluation"
+                )
+            dataset_id = imported[0]["dataset_id"]
+            store.begin_embedding(dataset_id, embed_model)
+            store.run_embedding(dataset_id, embed)
+            status = store.list_datasets()[0]
+            if status["embed_error"] or status["pending_chunks"]:
+                raise KnowledgeError(
+                    status["embed_error"]
+                    or "Synthetic evaluation documents were not fully embedded"
+                )
+
+        results = []
+        for expected_document, _, query in fixtures:
+            found = store.search(
+                query,
+                limit=3,
+                embed=embed,
+                embed_model=embed_model,
+            )
+            retrieved = [hit["document"] for hit in found["hits"]]
+            results.append(
+                {
+                    "query": query,
+                    "expected_document": expected_document,
+                    "retrieved_documents": retrieved,
+                    "top1_correct": bool(retrieved and retrieved[0] == expected_document),
+                    "recall_at_3": expected_document in retrieved,
+                    "mode": found["mode"],
+                }
+            )
+        count = len(results)
+        return {
+            "fixtures": count,
+            "top1_accuracy": round(sum(item["top1_correct"] for item in results) / count, 3),
+            "recall_at_3": round(sum(item["recall_at_3"] for item in results) / count, 3),
+            "mode": "hybrid" if embed is not None else "keyword",
+            "data_scope": "synthetic documents in temporary SQLite; no real KB documents used",
+            "results": results,
+        }
+    finally:
+        store.close()

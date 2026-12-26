@@ -84,6 +84,17 @@ async function setValue(selector, value) {
   if (!updated) throw new Error(`Could not set control ${selector}`);
 }
 
+async function setFile(selector, name, content) {
+  const updated = await evaluate(
+    `(() => { const input = document.querySelector(${JSON.stringify(selector)}); ` +
+      `if (!input) return false; const transfer = new DataTransfer(); ` +
+      `transfer.items.add(new File([${JSON.stringify(content)}], ${JSON.stringify(name)}, ` +
+      `{type:'text/plain'})); input.files = transfer.files; ` +
+      `input.dispatchEvent(new Event('change', {bubbles:true})); return true; })()`,
+  );
+  if (!updated) throw new Error(`Could not set file input ${selector}`);
+}
+
 await command("Page.enable");
 await command("Runtime.enable");
 await command("Page.navigate", {url: dashboardUrl});
@@ -92,6 +103,28 @@ await waitFor(
     `location.pathname === '/' && document.readyState === 'complete'`,
   "dashboard page load",
 );
+if (mode === "setup") {
+  await waitFor(
+    "!document.querySelector('#setup-wizard').hidden",
+    "first-run local setup checklist",
+  );
+  await click("#setup-run-smoke");
+  await waitFor(
+    "document.querySelector('#setup-smoke-result').textContent.includes('\"passed\": true')",
+    "local setup smoke checks",
+  );
+  await click("#setup-ack");
+  await click("#setup-complete");
+  await waitFor(
+    "document.querySelector('#setup-wizard').hidden",
+    "saved first-run acknowledgement",
+  );
+} else {
+  await waitFor(
+    "document.querySelector('#setup-wizard').hidden",
+    "previously acknowledged local setup checklist",
+  );
+}
 await click('.nav-btn[data-page="models"]');
 await waitFor("document.querySelector('#models').classList.contains('active')", "AI Models page");
 
@@ -193,6 +226,76 @@ if (mode === "setup") {
       !knowledgeControls.catalogue || !knowledgeControls.import) {
     throw new Error(`Knowledge Base controls are missing: ${JSON.stringify(knowledgeControls)}`);
   }
+  const reportControls = await evaluate(
+    `({reportImport: Boolean(document.querySelector('#research-report-import')), ` +
+      `authority: Boolean(document.querySelector('#research-report-authorized')), ` +
+      `identifierReview: Boolean(document.querySelector('#research-report-identifiers')), ` +
+      `licenceReference: Boolean(document.querySelector('#kb-licence-url'))})`,
+  );
+  if (!reportControls.reportImport || !reportControls.authority ||
+      !reportControls.identifierReview || !reportControls.licenceReference) {
+    throw new Error(`Defensive report controls are missing: ${JSON.stringify(reportControls)}`);
+  }
+
+  await setValue("#kb-dataset", "browser-guides");
+  await setValue("#kb-licence", "synthetic fixture");
+  await setValue("#kb-provenance-note", "Generated locally for browser verification.");
+  await setFile("#kb-file", "guide.txt", "Use safe defaults and least privilege.");
+  await click("#kb-import");
+  await waitFor(
+    "document.querySelector('#kb-import-result').textContent.includes('\"licence_reviewed\": false')",
+    "manual document import with unverified licence status",
+  );
+  await waitFor(
+    "document.querySelector('#kb-datasets').textContent.includes('browser-guides')",
+    "imported dataset in the knowledge dashboard",
+  );
+
+  await setValue("#research-report-tool", "holehe");
+  await setValue("#research-report-dataset", "browser-report");
+  await setValue("#research-report-licence", "unverified");
+  await setFile(
+    "#research-report-file",
+    "report.txt",
+    "Synthetic contact analyst@example.test; no account lookup was performed.",
+  );
+  await click("#research-report-authorized");
+  await click("#research-report-identifiers");
+  await click("#research-report-import");
+  await waitFor(
+    "document.querySelector('#research-report-result').textContent.includes('\"redacted_email_patterns\": 1') && " +
+      "document.querySelector('#research-report-result').textContent.includes('\"unredacted_report_persisted\": false')",
+    "sanitized manual report import",
+  );
+
+  await click("#kb-evaluate-retrieval");
+  await waitFor(
+    "document.querySelector('#kb-analysis').textContent.includes('\"top1_accuracy\": 1')",
+    "synthetic keyword retrieval evaluation",
+  );
+
+  await click('.nav-btn[data-page="agents"]');
+  await waitFor(
+    "document.querySelector('#capability-rows').textContent.includes('sqlmap') && " +
+      "document.querySelector('#capability-rows').textContent.includes('CrossLinked')",
+    "pinned source inventory",
+  );
+  const capabilityRowCount = await evaluate(
+    "document.querySelectorAll('#capability-rows tr').length",
+  );
+  if (capabilityRowCount !== 16) {
+    throw new Error(`Expected 16 capability records, received ${capabilityRowCount}`);
+  }
+
+  await click('.nav-btn[data-page="assets"]');
+  await setFile("#artifact-file", "smoke.txt", "No executable instructions; static metadata only.");
+  await click("#inspect-artifact");
+  await waitFor(
+    "document.querySelector('#artifact-result').textContent.includes('\"executed\": false') && " +
+      "document.querySelector('#artifact-result').textContent.includes('\"persisted\": false')",
+    "static artifact metadata review without persistence",
+  );
+
   await setValue(
     '#kb-cvss-vector',
     'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
@@ -242,7 +345,16 @@ if (mode === "setup") {
     assignment: "loopback-fixture:small-context:3b",
     customModel: customModel.model_id,
     engagement: "browser-fixture-engagement",
-    knowledge: {controls: knowledgeControls, cvss_score: knowledgeScore.base_score},
+    knowledge: {
+      controls: knowledgeControls,
+      reportControls,
+      cvss_score: knowledgeScore.base_score,
+      manual_import: true,
+      report_import: true,
+      retrieval_eval: true,
+      capability_rows: capabilityRowCount,
+      static_artifact_review: true,
+    },
     limits,
   }));
 } else if (mode === "restart-check") {

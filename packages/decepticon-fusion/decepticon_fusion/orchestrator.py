@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import threading
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +222,25 @@ class DecepticonFusionControlPlane:
                 ("provider_usage", json.dumps(snapshot)),
             )
             self._state_conn.commit()
+
+    def first_run_acknowledged_at(self) -> str | None:
+        """Return the operator's saved first-run acknowledgement timestamp."""
+        with self._state_lock:
+            row = self._state_conn.execute(
+                "SELECT setting_value FROM settings WHERE setting_key = ?",
+                ("first_run_acknowledged_at",),
+            ).fetchone()
+        return row[0] if row else None
+
+    def acknowledge_first_run(self) -> str:
+        """Persist the operator's explicit local-use and authorization acknowledgement."""
+        acknowledged_at = datetime.now(timezone.utc).isoformat()
+        with self._state_lock, self._state_conn:
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                ("first_run_acknowledged_at", acknowledged_at),
+            )
+        return acknowledged_at
 
     def set_privacy_mode(self, mode: PrivacyMode) -> None:
         """Persist the operator-selected egress mode before applying it."""

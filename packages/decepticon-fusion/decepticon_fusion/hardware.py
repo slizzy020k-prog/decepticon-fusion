@@ -31,7 +31,9 @@ class HardwareInfo(BaseModel):
     disk_free_gb: float
     gpu_name: str | None = None
     dedicated_vram_mb: int = 0
+    used_vram_mb: int = 0
     free_vram_mb: int = 0
+    gpu_utilization_percent: int | None = None
     has_nvidia_gpu: bool = False
     recommended_profile: ResourceProfileName = ResourceProfileName.LITE
 
@@ -93,12 +95,12 @@ class HardwareDetector:
     """Detects CPU, RAM, disk, and dedicated GPU VRAM."""
 
     @staticmethod
-    def _detect_nvidia_vram() -> tuple[str | None, int, int]:
+    def _detect_nvidia_vram() -> tuple[str | None, int, int, int, int | None]:
         try:
             proc = subprocess.run(
                 [
                     "nvidia-smi",
-                    "--query-gpu=name,memory.total,memory.free",
+                    "--query-gpu=name,memory.total,memory.free,memory.used,utilization.gpu",
                     "--format=csv,noheader,nounits",
                 ],
                 capture_output=True,
@@ -107,14 +109,23 @@ class HardwareDetector:
                 check=False,
             )
             if proc.returncode != 0 or not proc.stdout.strip():
-                return None, 0, 0
+                return None, 0, 0, 0, None
             line = proc.stdout.strip().splitlines()[0]
             parts = [p.strip() for p in line.split(",")]
             if len(parts) >= 3:
-                return parts[0], int(float(parts[1])), int(float(parts[2]))
+                total, free = int(float(parts[1])), int(float(parts[2]))
+                used = (
+                    int(float(parts[3]))
+                    if len(parts) >= 4 and parts[3].isdigit()
+                    else max(0, total - free)
+                )
+                utilization = (
+                    int(float(parts[4])) if len(parts) >= 5 and parts[4].isdigit() else None
+                )
+                return parts[0], total, free, used, utilization
         except Exception:
             pass
-        return None, 0, 0
+        return None, 0, 0, 0, None
 
     @classmethod
     def detect(cls, path: str = ".") -> HardwareInfo:
@@ -123,7 +134,7 @@ class HardwareDetector:
         total_ram_gb = round(vm.total / (1024**3), 2)
         avail_ram_gb = round(vm.available / (1024**3), 2)
         disk_free_gb = round(disk.free / (1024**3), 2)
-        gpu_name, total_vram, free_vram = cls._detect_nvidia_vram()
+        gpu_name, total_vram, free_vram, used_vram, gpu_utilization = cls._detect_nvidia_vram()
 
         if total_ram_gb >= 48.0 and total_vram >= 12000:
             rec = ResourceProfileName.PERFORMANCE
@@ -140,7 +151,9 @@ class HardwareDetector:
             disk_free_gb=disk_free_gb,
             gpu_name=gpu_name,
             dedicated_vram_mb=total_vram,
+            used_vram_mb=used_vram,
             free_vram_mb=free_vram,
+            gpu_utilization_percent=gpu_utilization,
             has_nvidia_gpu=gpu_name is not None,
             recommended_profile=rec,
         )

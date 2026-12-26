@@ -72,6 +72,9 @@ def _knowledge_command(cp: DecepticonFusionControlPlane, args: argparse.Namespac
                 read(args.file),
                 licence=args.licence,
                 source_url=args.source_url,
+                licence_url=args.licence_url,
+                provenance_note=args.provenance_note,
+                licence_reviewed=args.licence_reviewed,
             )
         elif args.kb_cmd == "search":
             payload = search_knowledge(cp, args.query)
@@ -120,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     kb_import.add_argument("--dataset", required=True)
     kb_import.add_argument("--licence", required=True)
     kb_import.add_argument("--source-url", default="")
+    kb_import.add_argument("--licence-url", default="")
+    kb_import.add_argument("--provenance-note", default="")
+    kb_import.add_argument("--licence-reviewed", action="store_true")
     kb_search = kb.add_parser("search", help="Search with source citations")
     kb_search.add_argument("query")
     kb_delete = kb.add_parser("delete", help="Delete a dataset by id")

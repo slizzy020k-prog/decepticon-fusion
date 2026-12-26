@@ -1,0 +1,411 @@
+"""Phase 6 local research capability regressions."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import sqlite3
+import threading
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from decepticon_fusion import DecepticonFusionControlPlane, create_dashboard_app
+from decepticon_fusion.backup import create_workspace_backup
+from decepticon_fusion.capability_catalog import capability_catalogue
+from decepticon_fusion.knowledge import KnowledgeError, KnowledgeStore, evaluate_retrieval
+from decepticon_fusion.model_routing import ProviderProfile
+from decepticon_fusion.reporting import build_pdf_report
+from decepticon_fusion.research_tools import MAX_ARTIFACT_BYTES, inspect_artifact, safe_archive_path
+
+
+def _synthetic_pe() -> bytes:
+    content = bytearray(64)
+    content[:2] = b"MZ"
+    content[0x3C:0x40] = (64).to_bytes(4, "little")
+    return bytes(content) + b"PE\x00\x00" + bytes(16)
+
+
+def _synthetic_apk() -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "AndroidManifest.xml",
+            '<manifest package="org.example.fixture" android:versionName="1.2" android:versionCode="12"/>',
+        )
+        archive.writestr("classes.dex", b"synthetic-not-an-executable")
+        archive.writestr("../unsafe.txt", "name only; never extracted")
+    return stream.getvalue()
+
+
+def test_artifact_metadata_identifies_headers_and_hash_without_execution() -> None:
+    sample = _synthetic_pe()
+    result = inspect_artifact(r"C:\incoming\sample.exe", sample)
+    assert result["filename"] == "sample.exe"
+    assert result["file_type"] == "windows_pe"
+    assert result["sha256"] == hashlib.sha256(sample).hexdigest()
+    assert result["executed"] is result["extracted"] is result["persisted"] is False
+
+
+def test_apk_metadata_is_bounded_and_does_not_extract_entries() -> None:
+    result = inspect_artifact("fixture.apk", _synthetic_apk())
+    assert result["apk"]["is_apk"] is True
+    assert result["apk"]["manifest_mode"] == "plain_xml"
+    assert result["apk"]["package_name"] == "org.example.fixture"
+    assert result["apk"]["version_name"] == "1.2"
+    assert result["apk"]["dex_files"] == 1
+    assert result["apk"]["unsafe_entry_names"] == 1
+    assert result["extracted"] is False
+
+
+def test_artifact_size_and_archive_paths_fail_closed() -> None:
+    with pytest.raises(ValueError, match="25 MiB"):
+        inspect_artifact("large.bin", b"x" * (MAX_ARTIFACT_BYTES + 1))
+    assert safe_archive_path("assets/data.bin") is True
+    assert safe_archive_path("../outside.txt") is False
+    assert safe_archive_path(r"C:\outside.txt") is False
+
+
+def test_artifact_route_saves_only_metadata_when_explicitly_requested(tmp_path: Path) -> None:
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        engagement, _ = cp.create_engagement(
+            name="synthetic-review",
+            authorised_targets=["example.test"],
+            active_capabilities_enabled=False,
+        )
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        raw = _synthetic_pe()
+        result = client.post(
+            "/api/research/inspect-artifact",
+            json={
+                "filename": "fixture.exe",
+                "content_base64": base64.b64encode(raw).decode("ascii"),
+                "save_evidence": True,
+                "engagement_id": engagement.engagement_id,
+            },
+        )
+        assert result.status_code == 200
+        body = result.json()
+        assert body["report"]["sha256"] == hashlib.sha256(raw).hexdigest()
+        assert body["report"]["persisted"] is True
+        record = cp.evidence.get_evidence(body["evidence_id"])
+        assert record is not None
+        assert record.execution_params["raw_artifact_persisted"] is False
+        assert cp.evidence.verify_evidence_blob(body["evidence_id"]) is True
+        assert len(list(cp.evidence.blobs_dir.rglob("*.bin"))) == 1
+    finally:
+        cp.close()
+
+
+def test_capability_inventory_is_review_only_for_upstream_tools() -> None:
+    inventory = capability_catalogue()
+    upstream = {item["id"]: item for item in inventory["upstream_reviews"]}
+    assert len(upstream) == 12
+    assert upstream["sqlmap"]["license"].startswith("GPL-2.0-or-later")
+    assert upstream["holehe"]["status"] == "reviewed_not_integrated"
+    assert upstream["artex"]["license"] == "AGPL-3.0"
+    assert inventory["installation"] == "not_supported"
+    assert inventory["automatic_execution"] is False
+
+
+def test_dataset_provenance_records_operator_license_review_without_claiming_verification(
+    tmp_path: Path,
+) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    try:
+        imported = store.import_document(
+            "reviewed-guides",
+            "guide.md",
+            "Use safe defaults and least privilege.",
+            licence="MIT",
+            source_url="https://publisher.example/guide",
+            licence_url="https://publisher.example/license",
+            provenance_note="Publisher documentation, retrieved manually.",
+            licence_reviewed=True,
+        )
+        dataset = store.list_datasets()[0]
+        assert imported["licence_reviewed"] is True
+        assert dataset["licence_reviewed"] is True
+        assert dataset["licence_url"] == "https://publisher.example/license"
+        assert "retrieved manually" in dataset["provenance_note"]
+        with pytest.raises(KnowledgeError, match="licence reference"):
+            store.import_document(
+                "missing-reference",
+                "guide.md",
+                "Another document.",
+                licence="MIT",
+                licence_reviewed=True,
+            )
+    finally:
+        store.close()
+
+
+def test_knowledge_schema_adds_license_provenance_fields_without_losing_legacy_rows(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "legacy-knowledge.db"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE datasets (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,"
+        " licence TEXT NOT NULL, source_url TEXT NOT NULL, imported_at TEXT NOT NULL,"
+        " embed_model TEXT, embed_error TEXT)"
+    )
+    connection.execute(
+        "INSERT INTO datasets (name, licence, source_url, imported_at) VALUES (?, ?, ?, ?)",
+        ("old-guides", "unverified", "", "2025-01-01T00:00:00+00:00"),
+    )
+    connection.commit()
+    connection.close()
+
+    store = KnowledgeStore(path)
+    try:
+        dataset = store.list_datasets()[0]
+        assert dataset["name"] == "old-guides"
+        assert dataset["licence_reviewed"] is False
+        assert dataset["licence_url"] == ""
+        assert dataset["provenance_note"] == ""
+        assert (
+            store.import_document(
+                "old-guides",
+                "new-guide.md",
+                "Legacy workspace remains readable.",
+                licence="unverified",
+            )["dataset_id"]
+            == dataset["id"]
+        )
+    finally:
+        store.close()
+
+
+def test_manual_report_import_redacts_common_identifiers_and_requires_operator_review(
+    tmp_path: Path,
+) -> None:
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        payload = {
+            "source_tool": "holehe",
+            "dataset": "consented-report",
+            "filename": "report.txt",
+            "licence": "unverified",
+            "source_url": "https://example.test/report",
+            "content": "Contact analyst@example.test at +1 415-555-0123 for a test report.",
+            "authorized_use_confirmed": False,
+            "direct_identifiers_reviewed": True,
+        }
+        refused = client.post("/api/research/import-report", json=payload)
+        assert refused.status_code == 409
+        payload["authorized_use_confirmed"] = True
+        imported = client.post("/api/research/import-report", json=payload)
+        assert imported.status_code == 200
+        body = imported.json()
+        assert body["redacted_email_patterns"] == 1
+        assert body["redacted_phone_patterns"] == 1
+        assert body["unredacted_report_persisted"] is False
+        assert body["sanitized_text_indexed"] is True
+        hit = cp.knowledge.search("Contact")["hits"][0]
+        assert "analyst@example.test" not in hit["text"]
+        assert "+1 415-555-0123" not in hit["text"]
+        assert "[REDACTED_EMAIL]" in hit["text"]
+        assert hit["source_url"] == "https://example.test/report"
+        assert hit["licence_reviewed"] == 0
+        assert "manual holehe report import" in hit["provenance_note"].lower()
+    finally:
+        cp.close()
+
+
+def test_retrieval_evaluation_uses_only_synthetic_temporary_documents(tmp_path: Path) -> None:
+    report = evaluate_retrieval()
+    assert report["fixtures"] == 4
+    assert report["top1_accuracy"] == 1.0
+    assert report["recall_at_3"] == 1.0
+    assert report["mode"] == "keyword"
+    assert "temporary SQLite" in report["data_scope"]
+
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        endpoint = client.post("/api/knowledge/evaluate-retrieval")
+        assert endpoint.status_code == 200
+        assert endpoint.json()["top1_accuracy"] == 1.0
+        assert (
+            client.post("/api/knowledge/evaluate-retrieval?use_local_embeddings=true").status_code
+            == 400
+        )
+    finally:
+        cp.close()
+
+
+def test_capability_and_artifact_controls_are_connected_to_dashboard(tmp_path: Path) -> None:
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        capability = client.get("/api/research/capabilities")
+        assert capability.status_code == 200
+        assert len(capability.json()["upstream_reviews"]) == 12
+        bad = client.post(
+            "/api/research/inspect-artifact",
+            json={"filename": "fixture.exe", "content_base64": "not base64"},
+        )
+        assert bad.status_code == 400
+        page = client.get("/").text
+        assert 'id="artifact-file"' in page
+        assert 'id="capability-rows"' in page
+        assert "does not install, update, or execute them" in page
+    finally:
+        cp.close()
+
+
+def test_first_run_acknowledgement_and_smoke_checks_are_local_and_persisted(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    cp = DecepticonFusionControlPlane(workspace)
+    try:
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        status = client.get("/api/setup").json()
+        assert status["acknowledged_at"] is None
+        assert all(item["exists"] for item in status["databases"])
+        smoke = client.post("/api/setup/smoke")
+        assert smoke.status_code == 200
+        assert smoke.json()["passed"] is True
+        assert smoke.json()["external_requests"] == smoke.json()["model_requests"] == 0
+        assert client.post("/api/setup/complete", json={"accepted": False}).status_code == 409
+        completed = client.post("/api/setup/complete", json={"accepted": True})
+        assert completed.status_code == 200
+        assert (
+            client.get("/api/setup").json()["acknowledged_at"]
+            == completed.json()["acknowledged_at"]
+        )
+    finally:
+        cp.close()
+
+    reopened = DecepticonFusionControlPlane(workspace)
+    try:
+        assert reopened.first_run_acknowledged_at() is not None
+    finally:
+        reopened.close()
+
+
+def test_pdf_report_and_dashboard_export_are_valid_and_bounded(tmp_path: Path) -> None:
+    pdf = build_pdf_report("# Synthetic report\n\nDefensive review complete — café.")
+    assert pdf.startswith(b"%PDF-1.4")
+    startxref = int(pdf.rsplit(b"startxref\n", 1)[1].splitlines()[0])
+    assert pdf[startxref : startxref + 4] == b"xref"
+    with pytest.raises(ValueError, match="PDF limit"):
+        build_pdf_report("x" * 1_000_001)
+
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        engagement, _ = cp.create_engagement(
+            name="pdf-fixture",
+            authorised_targets=["example.test"],
+            active_capabilities_enabled=False,
+        )
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        response = client.get(f"/api/reports/{engagement.engagement_id}/pdf")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/pdf"
+        assert response.content.startswith(b"%PDF-1.4")
+        page = client.get("/").text
+        assert 'data-format="pdf"' in page
+        assert "glyphs outside Windows-1252 are replaced" in page
+    finally:
+        cp.close()
+
+
+def test_dashboard_restore_creates_separate_workspace_without_switching(tmp_path: Path) -> None:
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        source_marker = cp.layout.config / "restore-marker.txt"
+        source_marker.write_text("preserve current", encoding="utf-8")
+        archive = create_workspace_backup(cp.workspace_dir, tmp_path / "restore-fixture.zip")
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        response = client.post(
+            "/api/backups/restore",
+            content=archive.read_bytes(),
+            headers={"content-type": "application/zip"},
+        )
+        assert response.status_code == 200
+        result = response.json()
+        restored = Path(result["restored_workspace"])
+        assert restored != cp.workspace_dir
+        assert result["current_workspace_changed"] is False
+        assert (restored / "config" / "restore-marker.txt").read_text(
+            encoding="utf-8"
+        ) == "preserve current"
+        assert source_marker.read_text(encoding="utf-8") == "preserve current"
+        assert (
+            client.post(
+                "/api/backups/restore",
+                content=b"not a zip",
+                headers={"content-type": "application/zip"},
+            ).status_code
+            == 400
+        )
+    finally:
+        cp.close()
+
+
+def test_local_model_benchmark_measures_loopback_stream_and_rejects_remote(
+    tmp_path: Path,
+) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            self.wfile.write(
+                b'{"response":"Parameterized queries keep data separate.","done":false}\n'
+                b'{"done":true,"prompt_eval_count":24,"eval_count":8}\n'
+            )
+            self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        cp.model_router.register_profile(
+            ProviderProfile(
+                name="local-test",
+                kind="ollama",
+                base_url=f"http://127.0.0.1:{server.server_address[1]}",
+            )
+        )
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        result = client.post(
+            "/api/models/benchmark",
+            json={"provider_name": "local-test", "model_id": "synthetic-model", "runs": 1},
+        )
+        assert result.status_code == 200
+        measurement = result.json()["runs"][0]
+        assert measurement["time_to_first_token_ms"] is not None
+        assert measurement["tokens_per_second"] > 0
+        assert cp.model_router.get_usage("local-test").streamed_requests == 1
+        cp.model_router.register_profile(
+            ProviderProfile(
+                name="remote-test",
+                kind="openai_compatible",
+                base_url="https://example.test/v1",
+            )
+        )
+        blocked = client.post(
+            "/api/models/benchmark",
+            json={"provider_name": "remote-test", "model_id": "synthetic-model"},
+        )
+        assert blocked.status_code == 409
+        assert "loopback" in blocked.json()["detail"]
+    finally:
+        cp.close()
+        server.shutdown()
+        server.server_close()

@@ -1,6 +1,6 @@
 # Decepticon Fusion
 
-**Decepticon Fusion** is a unified, privacy-first security assessment and defensive research platform built on **Decepticon** as the primary control plane, CLI, and scope-enforcement authority, with compatible capabilities reviewed from **ShadowClaw**, **PentestAgent**, **ARTEX**, **Shannon**, and **Strix**.
+**Decepticon Fusion** is a unified, privacy-first security assessment and defensive research platform built on **Decepticon** as the primary control plane, CLI, and scope-enforcement authority. It reviews compatible capabilities from twelve pinned upstream repositories without treating them as execution dependencies; six recent research-tool candidates are inventory-only and are not run by Fusion.
 
 > See [AI_HANDOVER.md](AI_HANDOVER.md) for the full technical handover, [docs/architecture/decepticon-fusion-integration.md](docs/architecture/decepticon-fusion-integration.md) for the capability matrix, and [LICENSING_REPORT.md](LICENSING_REPORT.md) for upstream provenance and AGPL-3.0 isolation boundaries.
 
@@ -15,10 +15,11 @@ and [licensing report](LICENSING_REPORT.md).
 Review an API specification offline with
 `decepticon-fusion analyze-api-spec <file>` or from **Asset Intelligence**.
 
-The **Knowledge Base** imports your own text documents for local hybrid search,
-cited answers, defensive log analysis, Python source review, secure-coding
-guidance and CVSS scoring. Dataset imports are manual and licences must be
-checked with the publisher. See the
+The **Knowledge Base** imports your own text documents and explicitly reviewed,
+sanitized defensive reports for local hybrid search, cited answers, defensive
+log analysis, Python source review, secure-coding guidance and CVSS scoring.
+Dataset imports are manual; source and publisher licence references are stored,
+but the operator must verify individual terms before redistribution. See the
 [capability matrix](docs/operations/phase-4-capability-matrix.md) and
 [local model acceptance guide](docs/operations/local-model-acceptance.md).
 
@@ -49,11 +50,14 @@ checked with the publisher. See the
   - Offline-capable dark dashboard (`DECEPTICON FUSION`) wired to the local FastAPI control plane, with safe text rendering, same-origin write checks, selectable engagements, local audit history, and engagement-filtered memory search.
   - Local SQLite state, additive schema migration, workspace backups, and restore into a new or empty directory.
   - Exports **Markdown**, **JSON**, and **SARIF 2.1.0** reports linked to SHA-256 verified evidence.
-  - Dashboard restore, PDF export, interactive asset graph rendering, and per-token inference speed are not available; restore is supported by the CLI.
+  - Markdown, JSON, SARIF 2.1.0, and PDF reports; dashboard restore into a separate workspace directory; a view-only asset graph; streaming time-to-first-token and reported or approximate token-speed summaries.
 - **Defensive Knowledge Base** (`decepticon_fusion.knowledge`, `decepticon_fusion.source_analysis`):
-  - Manual text import, dataset provenance and quality warnings, local SQLite FTS5, optional local embeddings, bounded hybrid retrieval, cited references and resumable vector indexing.
-  - Offline Python AST checks, security-log heuristics, secure-coding/remediation suggestions and deterministic CVSS 3.0/3.1 scoring.
-  - Imported material is untrusted data. Fusion does not execute it, train models, alter weights, or automatically download datasets or model files.
+  - Local dataset catalogue, operator-entered licence/provenance references, manual text and sanitized report imports, SQLite FTS5, optional local embeddings, bounded hybrid search, source citations and resumable indexing.
+  - Defensive threat classification, security-log triage, offline Python AST checks, secure-coding/remediation guidance, quality validation, and synthetic retrieval/model evaluation.
+  - Static artifact review identifies bounded file metadata without extracting or executing content. Imported material is untrusted data. Fusion does not run the reviewed upstream tools, train models, alter weights, or automatically download datasets or model files.
+- **Local setup and research controls**:
+  - A first-run checklist, local setup status, and explicit loopback-only model benchmark are available from the dashboard.
+  - Small synthetic fixtures are used in development. All knowledge data stays local unless an operator explicitly configures otherwise.
 
 ## Quick Start
 
@@ -66,7 +70,7 @@ checked with the publisher. See the
 .\scripts\fusion-launch.ps1 -Port 8765
 ```
 
-Setup uses Python 3.13.18 and the locked Fusion dependencies. The launcher stores the default workspace in `%LOCALAPPDATA%\DecepticonFusion`. It does not install model weights or require Replit, a cloud AI service, or a Replit subscription. There is no guided setup wizard; configure an installed local provider from **AI Models** and test its connection. A provider such as Ollama must be installed and started separately. If no browser opens, the launcher prints the local URL.
+Setup uses Python 3.13.18 and the locked Fusion dependencies. The launcher stores the default workspace in `%LOCALAPPDATA%\DecepticonFusion`. It does not install model weights or require Replit, a cloud AI service, or a Replit subscription. The first-run checklist is informational; configure an installed local provider from **AI Models** and test its connection. A provider such as Ollama must be installed and started separately. If no browser opens, the launcher prints the local URL.
 
 Build the one-folder Windows package on Windows 11 with:
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -17,6 +18,7 @@ from decepticon_fusion.knowledge import (
     build_grounded_prompt,
     cited_sources,
 )
+from decepticon_fusion.knowledge import evaluate_retrieval as evaluate_knowledge_retrieval
 from decepticon_fusion.knowledge_catalog import dataset_catalogue
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.source_analysis import MAX_SOURCE_CHARS, analyze_python_source
@@ -27,6 +29,9 @@ class ImportRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
     licence: str = Field(min_length=1, max_length=200)
     source_url: str = Field(default="", max_length=500)
+    licence_url: str = Field(default="", max_length=500)
+    provenance_note: str = Field(default="", max_length=1000)
+    licence_reviewed: bool = False
     content: str = Field(min_length=1, max_length=MAX_DOCUMENT_BYTES)
 
 
@@ -114,6 +119,8 @@ def evaluate(cp: DecepticonFusionControlPlane, *, use_model: bool) -> dict[str, 
             raise KnowledgeError("Assign a local model to defensive_security in AI Models")
         provider, model = assigned
 
+        model_latencies: list[float] = []
+
         def classify(text: str) -> str:
             result = cp.model_router.infer(
                 profile_name=provider,
@@ -122,9 +129,19 @@ def evaluate(cp: DecepticonFusionControlPlane, *, use_model: bool) -> dict[str, 
                 temperature=0.0,
                 max_tokens=20,
             )
+            model_latencies.append(result.latency_ms)
             return defense.parse_model_label(result.content)
 
-        report["model"] = {"name": f"{provider}:{model}", **defense.evaluate_classifier(classify)}
+        started = time.perf_counter()
+        model_report = defense.evaluate_classifier(classify)
+        report["model"] = {
+            "name": f"{provider}:{model}",
+            **model_report,
+            "evaluation_elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+            "average_inference_latency_ms": round(sum(model_latencies) / len(model_latencies), 2)
+            if model_latencies
+            else None,
+        }
     return report
 
 
@@ -158,6 +175,9 @@ def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) ->
                 req.content,
                 licence=req.licence,
                 source_url=req.source_url,
+                licence_url=req.licence_url,
+                provenance_note=req.provenance_note,
+                licence_reviewed=req.licence_reviewed,
             )
         )
 
@@ -209,3 +229,21 @@ def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) ->
     @app.post("/api/knowledge/evaluate")
     def run_evaluation(use_model: bool = False) -> dict[str, Any]:
         return guarded(lambda: evaluate(cp, use_model=use_model))
+
+    @app.post("/api/knowledge/evaluate-retrieval")
+    def run_retrieval_evaluation(use_local_embeddings: bool = False) -> dict[str, Any]:
+        if not use_local_embeddings:
+            return guarded(lambda: evaluate_knowledge_retrieval())
+        selected = local_embedder(cp)
+        if selected is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Assign a local model to the embeddings role before semantic evaluation",
+            )
+        embed, model = selected
+        return guarded(
+            lambda: {
+                **evaluate_knowledge_retrieval(embed=embed, embed_model=model),
+                "embedding_model": model,
+            }
+        )

@@ -130,6 +130,9 @@ class TokenUsageStats:
     estimated_cost_usd: float = 0.0
     total_requests: int = 0
     last_latency_ms: float = 0.0
+    streamed_requests: int = 0
+    last_stream_ttft_ms: float | None = None
+    last_stream_tokens_per_second: float | None = None
 
 
 @dataclass
@@ -144,6 +147,7 @@ class _ActiveInference:
     reported_prompt_tokens: int | None = None
     reported_completion_tokens: int | None = None
     started_at: float = 0.0
+    first_token_at: float | None = None
     usage_recorded: bool = False
     record_partial_usage: Callable[[], None] | None = None
 
@@ -240,6 +244,8 @@ class InferenceResult(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     latency_ms: float = 0.0
+    time_to_first_token_ms: float | None = None
+    tokens_per_second: float | None = None
     structured_valid: bool | None = None
     redacted_egress: bool = False
 
@@ -312,6 +318,17 @@ class FusionModelRouter:
                 estimated_cost_usd=max(0.0, float(raw.get("estimated_cost_usd", 0.0))),
                 total_requests=max(0, int(raw.get("total_requests", 0))),
                 last_latency_ms=max(0.0, float(raw.get("last_latency_ms", 0.0))),
+                streamed_requests=max(0, int(raw.get("streamed_requests", 0))),
+                last_stream_ttft_ms=(
+                    max(0.0, float(raw["last_stream_ttft_ms"]))
+                    if raw.get("last_stream_ttft_ms") is not None
+                    else None
+                ),
+                last_stream_tokens_per_second=(
+                    max(0.0, float(raw["last_stream_tokens_per_second"]))
+                    if raw.get("last_stream_tokens_per_second") is not None
+                    else None
+                ),
             )
         with self._state_lock:
             self._usage = restored
@@ -743,12 +760,25 @@ class FusionModelRouter:
                     completion_count = state.reported_completion_tokens or max(
                         1, len(state.content) // 4
                     )
-                    latency = round((time.perf_counter() - state.started_at) * 1000.0, 2)
+                    now = time.perf_counter()
+                    latency = round((now - state.started_at) * 1000.0, 2)
+                    ttft = (
+                        round((state.first_token_at - state.started_at) * 1000.0, 2)
+                        if state.first_token_at is not None
+                        else None
+                    )
+                    tokens_per_second = (
+                        round(completion_count / max(now - state.first_token_at, 0.001), 2)
+                        if state.first_token_at is not None
+                        else None
+                    )
                 self.record_usage(
                     profile_name,
                     prompt_tokens=prompt_count,
                     completion_tokens=completion_count,
                     latency_ms=latency,
+                    stream_ttft_ms=ttft,
+                    stream_tokens_per_second=tokens_per_second,
                 )
 
             state.record_partial_usage = record_partial_usage
@@ -848,6 +878,8 @@ class FusionModelRouter:
                         done = False
                     if token:
                         with self._state_lock:
+                            if state.first_token_at is None:
+                                state.first_token_at = time.perf_counter()
                             state.content += token
                         yield {"type": "token", "content": token}
                     if done:
@@ -866,6 +898,7 @@ class FusionModelRouter:
                         if content
                         else 0
                     )
+                    first_token_at = state.first_token_at
                     already_recorded = state.usage_recorded
 
                 if cancelled:
@@ -881,6 +914,17 @@ class FusionModelRouter:
                     except json.JSONDecodeError:
                         structured_valid = False
                 latency_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
+                now = time.perf_counter()
+                ttft_ms = (
+                    round((first_token_at - started_at) * 1000.0, 2)
+                    if first_token_at is not None
+                    else None
+                )
+                tokens_per_second = (
+                    round(final_completion_tokens / max(now - first_token_at, 0.001), 2)
+                    if first_token_at is not None
+                    else None
+                )
                 if not already_recorded:
                     with self._state_lock:
                         if state.usage_recorded:
@@ -893,6 +937,8 @@ class FusionModelRouter:
                             prompt_tokens=final_prompt_tokens,
                             completion_tokens=final_completion_tokens,
                             latency_ms=latency_ms,
+                            stream_ttft_ms=ttft_ms,
+                            stream_tokens_per_second=tokens_per_second,
                         )
                 result = InferenceResult(
                     provider_name=profile_name,
@@ -901,6 +947,8 @@ class FusionModelRouter:
                     prompt_tokens=final_prompt_tokens,
                     completion_tokens=final_completion_tokens,
                     latency_ms=latency_ms,
+                    time_to_first_token_ms=ttft_ms,
+                    tokens_per_second=tokens_per_second,
                     structured_valid=structured_valid,
                     redacted_egress=decision.redacted,
                 )
@@ -1018,6 +1066,8 @@ class FusionModelRouter:
         prompt_tokens: int,
         completion_tokens: int,
         latency_ms: float = 0.0,
+        stream_ttft_ms: float | None = None,
+        stream_tokens_per_second: float | None = None,
     ) -> TokenUsageStats:
         with self._state_lock:
             stats = self._usage.setdefault(profile_name, TokenUsageStats())
@@ -1027,6 +1077,10 @@ class FusionModelRouter:
             stats.completion_tokens += completion_tokens
             stats.total_requests += 1
             stats.last_latency_ms = max(0.0, latency_ms)
+            if stream_ttft_ms is not None:
+                stats.streamed_requests += 1
+                stats.last_stream_ttft_ms = max(0.0, stream_ttft_ms)
+                stats.last_stream_tokens_per_second = max(0.0, stream_tokens_per_second or 0.0)
             profile = self._profiles.get(profile_name)
             rate = profile.cost_per_1k_tokens_usd if profile else 0.0
             stats.estimated_cost_usd += ((prompt_tokens + completion_tokens) / 1000.0) * rate

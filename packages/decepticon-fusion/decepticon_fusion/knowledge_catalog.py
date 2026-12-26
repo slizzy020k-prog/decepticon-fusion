@@ -10,6 +10,8 @@ dataset licence has been verified: confirm the publisher's terms before use.
 from __future__ import annotations
 
 _RESTRICTED = "Restricted: {} content is outside this knowledge base. Do not import it."
+_CATALOGUE_SOURCE = "https://github.com/shramos/Awesome-Cybersecurity-Datasets"
+_CATALOGUE_COMMIT = "5ddb4b6be1d1aab91ce5e2f05c36e4432bf06489"
 
 _ENTRIES: tuple[tuple[str, str, str, str], ...] = (
     ("LANL Unified Host and Network", "network", "https://csr.lanl.gov/data/2017.html", ""),
@@ -75,6 +77,11 @@ def dataset_catalogue() -> list[dict[str, object]]:
             "category": category,
             "url": url,
             "licence": "unverified",
+            "licence_status": "operator_verification_required",
+            "licence_url": "",
+            "catalogue_source": _CATALOGUE_SOURCE,
+            "catalogue_commit": _CATALOGUE_COMMIT,
+            "provenance": "Catalogue reference only; no dataset file or catalogue prose is copied.",
             "importable": not note.startswith("Restricted"),
             "note": note,
         }

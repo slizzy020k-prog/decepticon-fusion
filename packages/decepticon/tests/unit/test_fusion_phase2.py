@@ -946,8 +946,11 @@ def test_dashboard_custom_local_models_persist_without_invented_metadata(
         assert page.status_code == 200
         assert "Activity &amp; Logs" in page.text
         assert 'id="register-custom-model"' in page.text
-        assert "Restore is CLI-only" in page.text
-        assert "time-to-first-token are not currently measured" in page.text
+        assert "Restore to a separate workspace" in page.text
+        assert (
+            "Streaming requests record time-to-first-token; token speed uses provider counts"
+            in page.text
+        )
 
         registered = client.post(
             "/api/models/providers",

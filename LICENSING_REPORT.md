@@ -1,7 +1,8 @@
 # Decepticon Fusion — licensing and provenance report
 
-This report records the source revisions reviewed for Phase 5 and distinguishes
-source reuse from adapters, clean-room implementations, and references.
+This report records the source revisions reviewed through Phase 6 and distinguishes
+source reuse from adapters, clean-room implementations, inventory-only references,
+and excluded execution frameworks.
 
 ## Pinned repositories
 
@@ -14,6 +15,20 @@ source reuse from adapters, clean-room implementations, and references.
 | `KeygraphHQ/shannon` | `3bee258345c4cb22fab4f74dab96a68a84b04847` | AGPL-3.0 (`LICENSE`, `LICENSES/`) | Optional service boundary. No Shannon implementation is copied into Fusion. |
 | `usestrix/strix` | `1435efc26a73d0fcf7f8f2e572c610980716d71d` | Apache-2.0 (`LICENSE`) | API-specification analysis and a SARIF location-fingerprint algorithm are adapted; the Strix licence text is included in `packages/decepticon-fusion/decepticon_fusion/licenses/Strix-Apache-2.0.txt`. |
 | `shramos/Awesome-Cybersecurity-Datasets` | `5ddb4b6be1d1aab91ce5e2f05c36e4432bf06489` | No repository licence found | Names and public source links only; no catalogue prose or dataset files copied. Individual dataset licences remain unverified. |
+| `zhaoxuya520/reverse-skill` | `b972ad0e90f26d8f044828f004da22a4a585da12` | MIT (`LICENSE`) | Inventory-only. Its documentation describes executable scripts, an MCP bridge, playbooks, and payload material; none is included or run. |
+| `sqlmapproject/sqlmap` | `77fae78fabe28b35ba2815451beb43abd984ce79` | `LICENSE` says GPL v2 or later and includes project-specific clarifications | No source, dependency, output parser, or runtime integration. The inspected licence text defines derivative work broadly, including integration/data files and execution with output parsing; obtain legal review before any integration. GitHub metadata alone reports `NOASSERTION`. |
+| `sherlock-project/sherlock` | `d6e51463ba69a6f6c9f97fe3054e689f8e3b1a3a` | MIT (`LICENSE`) | Inventory-only. Reviewed module uses concurrent HTTP requests to search usernames across services; Fusion does not query services. |
+| `iudicium/pryingdeep` | `5cc64c9cdf537e15d80f359d5335c3d2b3a122d7` | GPL-3.0 (`LICENSE`); repository archived September 5, 2024 | Inventory-only. Reviewed Go crawler queues URLs, follows links, and processes responses; no crawler or Tor behavior is integrated. |
+| `m8sec/CrossLinked` | `2ae8d7bd5b1e9378f45cbf6ed38a3e79ded3acaf` | GPL-3.0 (`LICENSE`) | Inventory-only. Reviewed module scrapes search-engine results for employee profiles; Fusion performs no such search or collection. |
+| `megadose/holehe` | `14da70f588538936b20d238783c5e28a0772a2b3` | GPL-3.0 (`LICENSE`) | Inventory-only. Reviewed module dynamically imports service checks, makes HTTP requests, and contains an optional package self-update path; Fusion does not contact account-recovery flows or update/install the tool. |
+
+The Phase 6 source-level review inspected the repositories' licences and the
+relevant README/security pages or modules listed in the
+[source consolidation report](docs/operations/source-consolidation.md). These
+records describe observed source and repository metadata, not legal advice or a
+guarantee that a licence covers every file or dependency. New repositories remain
+metadata-only references in the capability inventory. Fusion does not vendor or
+execute them, download their data, or enable their network behavior.
 
 ## Reused and adapted source
 
@@ -59,12 +74,13 @@ review before changing that boundary or distributing a combined derivative.
 
 - Dataset catalogue licences and individual dataset terms are **not verified**.
   Check each publisher's licence and redistribution conditions before import
-  or redistribution. The app does not fetch catalogue links.
+  or redistribution. An operator-reviewed flag and stored licence URL record a
+  human declaration; the app does not fetch or verify catalogue links.
 - No dataset, malware sample, credential collection, exploit-payload corpus,
   model weights, or operational database is committed to the repository.
 - The app does not train models or alter weights. Local model files remain under
   the operator's chosen provider/runtime.
-- No new third-party runtime dependency was added for the Phase 5 CVSS,
-  reporting, source-analysis, or Knowledge Base changes.
+- No new third-party runtime dependency was added for the Phase 5/6 CVSS,
+  reporting, source-analysis, static artifact review, or Knowledge Base changes.
 
 This is an engineering provenance record, not legal advice.
