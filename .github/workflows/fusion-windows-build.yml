@@ -10,24 +10,27 @@ jobs:
   windows-smoke:
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      UV_PYTHON: '3.13.18'
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.13.18'
-          cache: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           version: '0.13.14'
           enable-cache: true
           cache-dependency-glob: uv.lock
+      # actions/setup-python has no Windows build of 3.13.18; uv provides it,
+      # the same way scripts/setup-fusion-windows.ps1 does on a user's machine.
+      - name: Install Python 3.13.18
+        shell: pwsh
+        run: uv python install 3.13.18
       - name: Verify locked environment and Fusion tests
         shell: pwsh
         run: |
           $diagnostics = Join-Path $env:RUNNER_TEMP 'fusion-windows-diagnostics'
           New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
           uv --version 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tool-versions.log')
-          python --version 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tool-versions.log') -Append
+          uv run --no-project --python 3.13.18 python --version 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tool-versions.log') -Append
           uv lock --check 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'lock-check.log')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --locked --project packages/decepticon-fusion `
