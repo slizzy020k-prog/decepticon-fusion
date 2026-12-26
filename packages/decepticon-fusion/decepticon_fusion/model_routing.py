@@ -954,6 +954,46 @@ class FusionModelRouter:
         self.release_slot(state.profile_name)
         return True
 
+    def local_assignment(self, role: str) -> tuple[str, str] | None:
+        """Return (provider, model) for a role only when that provider is local."""
+        provider, _, model = self._role_assignments.get(role, "").partition(":")
+        profile = self._profiles.get(provider)
+        if not model or profile is None or not profile.enabled or not profile.is_local:
+            return None
+        return provider, model
+
+    def embed(self, profile_name: str, model_id: str, texts: list[str]) -> list[list[float]]:
+        """Embed text with a loopback provider. Remote providers are always refused."""
+        profile = self._profiles.get(profile_name)
+        if profile is None or not profile.enabled or not profile.is_local:
+            raise PermissionError("embeddings require an enabled local provider")
+        base = profile.resolved_base_url()
+        decision = self.egress.evaluate(
+            category=EgressCategory.MODEL_REQUEST,
+            destination=base,
+            classification=DataClassification.INTERNAL,
+        )
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
+        ollama = profile.kind in {"ollama", "local_ollama"}
+        response = self._http_json(
+            url=f"{base}/api/embed" if ollama else f"{base}/embeddings",
+            method="POST",
+            payload={"model": model_id, "input": texts},
+            timeout=profile.timeout_seconds,
+        )
+        try:
+            if ollama:
+                rows = response["embeddings"]
+            else:
+                rows = [
+                    item["embedding"]
+                    for item in sorted(response["data"], key=lambda item: item.get("index", 0))
+                ]
+            return [[float(value) for value in row] for row in rows]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeError("provider returned a malformed embedding response") from exc
+
     def acquire_slot(self, profile_name: str) -> bool:
         profile = self._profiles.get(profile_name)
         if profile is None or not profile.enabled:

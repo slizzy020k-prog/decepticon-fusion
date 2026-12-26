@@ -36,6 +36,7 @@ from decepticon_fusion.hardware import (
     ResourceGovernor,
     ResourceProfileName,
 )
+from decepticon_fusion.knowledge import KnowledgeStore
 from decepticon_fusion.memory import FusionMemoryStore
 from decepticon_fusion.model_routing import FusionModelRouter, ModelDescriptor, ProviderProfile
 from decepticon_fusion.paths import ensure_workspace_layout
@@ -67,6 +68,7 @@ class DecepticonFusionControlPlane:
         self.agents = CapabilityAgentRegistry()
         self.catalogue = CanonicalToolCatalogue()
         self.memory = FusionMemoryStore(self.layout.databases / "memory.db")
+        self.knowledge = KnowledgeStore(self.layout.databases / "knowledge.db")
         self.reflection = ReflectionEngine(self.memory)
         self.recovery = AdaptiveRecoveryEngine(self.catalogue)
         self.evidence = FusionEvidenceStore(self.layout.evidence)
@@ -526,5 +528,6 @@ class DecepticonFusionControlPlane:
 
     def close(self) -> None:
         self.memory.close()
+        self.knowledge.close()
         self.evidence.close()
         self._state_conn.close()

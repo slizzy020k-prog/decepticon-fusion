@@ -52,6 +52,7 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 - Fixed Fusion-introduced failures: release stamping omitted `decepticon-fusion`, the system map omitted `decepticon fusion`, the `superpowers` skill failed strict audit, the root dev environment did not install Fusion, and lint/format/type checks failed.
 - `ruff check`, `ruff format --check`, `basedpyright` (0 errors), `uv lock --check` (uv 0.13.14 via `uvx`), skill audit and skill-graph check passed.
 - `python -I` tests fail under Replit's `.pythonlibs` wrapper; use `UV_PROJECT_ENVIRONMENT=/tmp/venv` there.
+- Phase 4 knowledge base added: `knowledge.py`, `knowledge_api.py`, `defense.py`, database `databases/knowledge.db`. State and limits are in [the Phase 4 matrix](docs/operations/phase-4-capability-matrix.md). No real model or dataset was used. Secret redaction now also covers quoted assignments.
 - Source consolidation has started: see [docs/operations/source-consolidation.md](docs/operations/source-consolidation.md). Only the offline API-specification analyzer (from Strix) is integrated.
 - Local dashboard startup and key API routes were checked on loopback. Host-rebinding and cross-origin write requests returned 403; the dashboard returned a CSP nonce and the favicon returned 204.
 - TestClient currently emits a Starlette deprecation warning because its compatibility adapter uses `httpx`; the tests still pass.

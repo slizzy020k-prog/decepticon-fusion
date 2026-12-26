@@ -20,6 +20,7 @@ from starlette.background import BackgroundTask
 from decepticon_fusion.api_spec import MAX_SPEC_CHARS, SpecParseError, analyze_spec
 from decepticon_fusion.backup import create_workspace_backup
 from decepticon_fusion.hardware import HardwareDetector
+from decepticon_fusion.knowledge_api import register_knowledge_routes
 from decepticon_fusion.model_routing import ModelDescriptor, ProviderProfile
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.pentestagent_adapter import BUILTIN_PLAYBOOKS
@@ -163,6 +164,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   <button class="nav-btn" data-page="assets">Asset Intelligence</button>
   <button class="nav-btn" data-page="findings">Findings &amp; Evidence</button>
   <button class="nav-btn" data-page="memory">Memory &amp; Reflection</button>
+  <button class="nav-btn" data-page="knowledge">Knowledge Base</button>
   <button class="nav-btn" data-page="reports">Reports</button>
   <button class="nav-btn" data-page="activity">Activity &amp; Logs</button>
   <button class="nav-btn" data-page="privacy">Settings &amp; Privacy</button>
@@ -278,6 +280,42 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       <button class="btn" id="prune-memory">Prune Expired</button>
     </div>
     <div class="card"><pre id="memory-json">Enter a query to search semantic memory.</pre></div>
+  </section>
+  <section id="knowledge" class="page">
+    <h2>Knowledge Base</h2>
+    <p class="notice">Documents stay on this computer and are treated as data, never as instructions. Nothing is downloaded or used for training. Dataset licences are unverified unless you have checked them.</p>
+    <div class="card">
+      <div class="label">Import a text document (up to 5 MiB)</div>
+      <div class="row">
+        <input id="kb-dataset" placeholder="Dataset name" aria-label="Dataset name">
+        <input id="kb-licence" placeholder="Licence, or unverified" aria-label="Licence">
+        <input id="kb-source" placeholder="Source URL (optional)" aria-label="Source URL">
+        <input type="file" id="kb-file" accept=".txt,.md,.log,.json,.jsonl,.csv,.yaml,.yml,.rst">
+        <button class="btn" id="kb-import">Import</button>
+      </div>
+      <pre id="kb-import-result">No document imported in this session.</pre>
+    </div>
+    <div class="card">
+      <div class="label">Imported datasets</div>
+      <p class="notice" id="kb-storage">Loading...</p>
+      <table><thead><tr><th>Name</th><th>Licence</th><th>Documents</th><th>Indexing</th><th>Actions</th></tr></thead><tbody id="kb-datasets"></tbody></table>
+      <pre id="kb-detail">Choose Sources to see files, hashes and quality warnings.</pre>
+    </div>
+    <div class="card">
+      <div class="label">Search and ask</div>
+      <div class="row"><input id="kb-query" placeholder="Question or keywords" aria-label="Question"><button class="btn" id="kb-search">Search</button><button class="btn" id="kb-ask">Ask local model</button></div>
+      <pre id="kb-results">Results include source citations.</pre>
+    </div>
+    <div class="card">
+      <div class="label">Security log analysis (not stored)</div>
+      <div class="row"><input type="file" id="kb-log" accept=".log,.txt,.json,.jsonl,.csv"><button class="btn" id="kb-analyze">Analyze log</button><button class="btn" id="kb-guidance">Secure coding and remediation</button><button class="btn" id="kb-evaluate">Evaluate rules</button><button class="btn" id="kb-evaluate-model">Evaluate local model</button></div>
+      <pre id="kb-analysis">Heuristic results to verify.</pre>
+    </div>
+    <div class="card">
+      <div class="label">Available datasets (references only)</div>
+      <div class="row"><input id="kb-filter" placeholder="Filter datasets" aria-label="Filter datasets"></div>
+      <table><thead><tr><th>Name</th><th>Category</th><th>Source</th><th>Licence</th></tr></thead><tbody id="kb-catalogue"></tbody></table>
+    </div>
   </section>
   <section id="reports" class="page">
     <h2>Reports (Markdown / JSON / SARIF)</h2>
@@ -911,6 +949,94 @@ async function analyzeSpec() {
     showError(error);
   }
 }
+function kbCell(row, text) {
+  const cell = document.createElement('td');
+  cell.textContent = text;
+  row.appendChild(cell);
+  return cell;
+}
+function kbButton(parent, label, handler) {
+  const button = document.createElement('button');
+  button.className = 'btn';
+  button.textContent = label;
+  button.addEventListener('click', handler);
+  parent.appendChild(button);
+}
+let kbPoll = null;
+async function refreshKnowledge() {
+  const data = await api('/api/knowledge');
+  document.getElementById('kb-storage').textContent =
+    `Storage: ${(data.storage_bytes / 1048576).toFixed(2)} MiB. Embedding model: ${data.embedding_model || 'none assigned (keyword search only)'}.`;
+  const datasets = document.getElementById('kb-datasets');
+  datasets.replaceChildren();
+  data.datasets.forEach(item => {
+    const row = document.createElement('tr');
+    kbCell(row, item.name);
+    kbCell(row, item.licence);
+    kbCell(row, `${item.documents} (${item.chunks} chunks)`);
+    const state = item.indexing ? 'Embedding' : item.embed_error ? 'Failed: ' + item.embed_error : 'Keyword ready';
+    kbCell(row, `${state}; vectors ${item.embedded_chunks}/${item.chunks}`);
+    const actions = kbCell(row, '');
+    kbButton(actions, 'Sources', () => { document.getElementById('kb-detail').textContent = JSON.stringify(item, null, 2); });
+    kbButton(actions, 'Embed', () => kbRun('kb-detail', () => api(`/api/knowledge/datasets/${item.id}/embed`, {method: 'POST'})));
+    kbButton(actions, 'Delete', () => {
+      if (window.confirm(`Delete dataset ${item.name}? Existing backups keep their copy.`)) {
+        kbRun('kb-detail', () => api(`/api/knowledge/datasets/${item.id}`, {method: 'DELETE'}));
+      }
+    });
+    datasets.appendChild(row);
+  });
+  const catalogue = document.getElementById('kb-catalogue');
+  catalogue.replaceChildren();
+  data.catalogue.forEach(item => {
+    const row = document.createElement('tr');
+    kbCell(row, item.name);
+    kbCell(row, item.category);
+    kbCell(row, item.url || item.note);
+    kbCell(row, item.importable ? item.licence : 'do not import');
+    catalogue.appendChild(row);
+  });
+  document.getElementById('kb-filter').dispatchEvent(new Event('input'));
+  clearTimeout(kbPoll);
+  if (data.datasets.some(item => item.indexing) && document.getElementById('knowledge').classList.contains('active')) {
+    kbPoll = setTimeout(() => refreshKnowledge().catch(showError), 1500);
+  }
+}
+async function kbRun(target, action) {
+  const output = document.getElementById(target);
+  output.textContent = 'Working...';
+  try {
+    output.textContent = JSON.stringify(await action(), null, 2);
+    await refreshKnowledge();
+  } catch (error) {
+    output.textContent = 'Request failed.';
+    showError(error);
+  }
+}
+function kbPost(path, body) {
+  return api(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+}
+function kbImport() {
+  const file = document.getElementById('kb-file').files[0];
+  const dataset = document.getElementById('kb-dataset').value.trim();
+  const licence = document.getElementById('kb-licence').value.trim();
+  if (!file || !dataset || !licence) { showStatus('Dataset name, licence and file are required.'); return; }
+  if (file.size > 5 * 1048576) { showStatus('File exceeds the 5 MiB limit.'); return; }
+  kbRun('kb-import-result', async () => kbPost('/api/knowledge/import', {
+    dataset, licence, filename: file.name,
+    source_url: document.getElementById('kb-source').value.trim(), content: await file.text(),
+  }));
+}
+function kbQuery(path) {
+  const query = document.getElementById('kb-query').value.trim();
+  if (query) kbRun('kb-results', () => kbPost(path, {query}));
+}
+function kbAnalyze() {
+  const file = document.getElementById('kb-log').files[0];
+  if (!file) { showStatus('Choose a log file first.'); return; }
+  if (file.size > 5 * 1048576) { showStatus('File exceeds the 5 MiB limit.'); return; }
+  kbRun('kb-analysis', async () => kbPost('/api/knowledge/analyze-log', {content: await file.text()}));
+}
 async function searchMemory() {
   const q = document.getElementById('mem-query').value.trim();
   if (!q) return;
@@ -1028,6 +1154,18 @@ document.getElementById('assign-model').addEventListener('click', assignModel);
 document.getElementById('run-inference').addEventListener('click', runInference);
 document.getElementById('cancel-inference').addEventListener('click', cancelInference);
 document.getElementById('analyze-spec').addEventListener('click', analyzeSpec);
+document.getElementById('kb-filter').addEventListener('input', event => {
+  const needle = event.target.value.toLowerCase();
+  document.querySelectorAll('#kb-catalogue tr').forEach(row => { row.hidden = !row.textContent.toLowerCase().includes(needle); });
+});
+document.getElementById('kb-import').addEventListener('click', kbImport);
+document.getElementById('kb-search').addEventListener('click', () => kbQuery('/api/knowledge/search'));
+document.getElementById('kb-ask').addEventListener('click', () => kbQuery('/api/knowledge/ask'));
+document.getElementById('kb-analyze').addEventListener('click', kbAnalyze);
+document.getElementById('kb-guidance').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/guidance')));
+document.getElementById('kb-evaluate').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate', {method: 'POST'})));
+document.getElementById('kb-evaluate-model').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate?use_model=true', {method: 'POST'})));
+document.querySelector('[data-page="knowledge"]').addEventListener('click', () => refreshKnowledge().catch(showError));
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);
 document.getElementById('create-backup').addEventListener('click', createBackup);
@@ -1525,6 +1663,8 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             return analyze_spec(req.content)
         except SpecParseError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    register_knowledge_routes(app, cp)
 
     @app.get("/api/memory/search")
     def search_memory(

@@ -35,7 +35,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --locked --project packages/decepticon-fusion `
             --with pytest==9.0.3 --with httpx==0.28.1 `
-            pytest -q packages/decepticon/tests/unit/test_fusion_phase2.py packages/decepticon/tests/unit/test_fusion_api_spec.py packages/decepticon/tests/unit/test_fusion_provider_failures.py 2>&1 |
+            pytest -q packages/decepticon/tests/unit/test_fusion_phase2.py packages/decepticon/tests/unit/test_fusion_api_spec.py packages/decepticon/tests/unit/test_fusion_provider_failures.py packages/decepticon/tests/unit/test_fusion_knowledge.py 2>&1 |
             Tee-Object -FilePath (Join-Path $diagnostics 'fusion-tests.log')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --locked --project packages/decepticon-fusion `

@@ -1,0 +1,181 @@
+"""Knowledge-base routes and local-model selection for the dashboard and CLI."""
+
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from decepticon_fusion import defense
+from decepticon_fusion.knowledge import (
+    MAX_DOCUMENT_BYTES,
+    Embedder,
+    KnowledgeError,
+    build_grounded_prompt,
+    cited_sources,
+)
+from decepticon_fusion.knowledge_catalog import dataset_catalogue
+from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
+
+
+class ImportRequest(BaseModel):
+    dataset: str = Field(min_length=1, max_length=120)
+    filename: str = Field(min_length=1, max_length=200)
+    licence: str = Field(min_length=1, max_length=200)
+    source_url: str = Field(default="", max_length=500)
+    content: str = Field(min_length=1, max_length=MAX_DOCUMENT_BYTES)
+
+
+class QueryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+
+
+class LogRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=defense.MAX_LOG_CHARS)
+
+
+def local_embedder(cp: DecepticonFusionControlPlane) -> tuple[Embedder, str] | None:
+    """Return an embedder for the assigned local embeddings model, if any."""
+    assigned = cp.model_router.local_assignment("embeddings")
+    if assigned is None:
+        return None
+    provider, model = assigned
+    return (lambda texts: cp.model_router.embed(provider, model, texts)), f"{provider}:{model}"
+
+
+def search_knowledge(cp: DecepticonFusionControlPlane, query: str) -> dict[str, Any]:
+    selected = local_embedder(cp)
+    embed, model = selected if selected else (None, None)
+    return cp.knowledge.search(query, embed=embed, embed_model=model)
+
+
+def answer_question(cp: DecepticonFusionControlPlane, question: str) -> dict[str, Any]:
+    assigned = cp.model_router.local_assignment(
+        "defensive_security"
+    ) or cp.model_router.local_assignment("general_reasoning")
+    if assigned is None:
+        raise KnowledgeError(
+            "Assign a local model to defensive_security or general_reasoning in AI Models"
+        )
+    found = search_knowledge(cp, question)
+    if not found["hits"]:
+        return {"answer": None, "note": "No indexed source matches this question.", "sources": []}
+    provider, model = assigned
+    result = cp.model_router.infer(
+        profile_name=provider,
+        model_id=model,
+        prompt=build_grounded_prompt(question, found["hits"]),
+        max_tokens=700,
+    )
+    valid, invalid = cited_sources(result.content, found["hits"])
+    note = None
+    if invalid:
+        note = f"The model cited sources that do not exist: {invalid}."
+    elif not valid:
+        note = "The model cited no source; treat the answer as unsupported."
+    return {
+        "answer": result.content,
+        "cited": valid,
+        "note": note,
+        "sources": found["hits"],
+        "search_mode": found["mode"],
+    }
+
+
+def evaluate(cp: DecepticonFusionControlPlane, *, use_model: bool) -> dict[str, Any]:
+    report: dict[str, Any] = {"rules": defense.evaluate_classifier(defense.rule_classifier)}
+    if use_model:
+        assigned = cp.model_router.local_assignment("defensive_security")
+        if assigned is None:
+            raise KnowledgeError("Assign a local model to defensive_security in AI Models")
+        provider, model = assigned
+
+        def classify(text: str) -> str:
+            result = cp.model_router.infer(
+                profile_name=provider,
+                model_id=model,
+                prompt=defense.model_classifier_prompt(text),
+                temperature=0.0,
+                max_tokens=20,
+            )
+            return defense.parse_model_label(result.content)
+
+        report["model"] = {"name": f"{provider}:{model}", **defense.evaluate_classifier(classify)}
+    return report
+
+
+def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) -> None:
+    def guarded(action: Any) -> Any:
+        try:
+            return action()
+        except (KnowledgeError, ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(
+                status_code=502, detail=f"Local model request failed: {exc}"
+            ) from exc
+
+    @app.get("/api/knowledge")
+    def overview() -> dict[str, Any]:
+        selected = local_embedder(cp)
+        return {
+            "catalogue": dataset_catalogue(),
+            "datasets": cp.knowledge.list_datasets(),
+            "storage_bytes": cp.knowledge.storage_bytes(),
+            "embedding_model": selected[1] if selected else None,
+        }
+
+    @app.post("/api/knowledge/import")
+    def import_document(req: ImportRequest) -> dict[str, Any]:
+        return guarded(
+            lambda: cp.knowledge.import_document(
+                req.dataset,
+                req.filename,
+                req.content,
+                licence=req.licence,
+                source_url=req.source_url,
+            )
+        )
+
+    @app.delete("/api/knowledge/datasets/{dataset_id}")
+    def delete_dataset(dataset_id: int) -> dict[str, bool]:
+        if not cp.knowledge.delete_dataset(dataset_id):
+            raise HTTPException(status_code=404, detail="Dataset not found")
+        return {"deleted": True}
+
+    @app.post("/api/knowledge/datasets/{dataset_id}/embed")
+    def embed_dataset(dataset_id: int) -> dict[str, str]:
+        selected = local_embedder(cp)
+        if selected is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Assign a local model to the embeddings role in AI Models first",
+            )
+        embed, model = selected
+        guarded(lambda: cp.knowledge.begin_embedding(dataset_id, model))
+        threading.Thread(
+            target=cp.knowledge.run_embedding, args=(dataset_id, embed), daemon=True
+        ).start()
+        return {"status": "indexing", "model": model}
+
+    @app.post("/api/knowledge/search")
+    def search(req: QueryRequest) -> dict[str, Any]:
+        return guarded(lambda: search_knowledge(cp, req.query))
+
+    @app.post("/api/knowledge/ask")
+    def ask(req: QueryRequest) -> dict[str, Any]:
+        return guarded(lambda: answer_question(cp, req.query))
+
+    @app.post("/api/knowledge/analyze-log")
+    def analyze_log(req: LogRequest) -> dict[str, Any]:
+        return guarded(lambda: defense.analyze_log(req.content))
+
+    @app.get("/api/knowledge/guidance")
+    def guidance() -> dict[str, Any]:
+        return defense.GUIDANCE
+
+    @app.post("/api/knowledge/evaluate")
+    def run_evaluation(use_model: bool = False) -> dict[str, Any]:
+        return guarded(lambda: evaluate(cp, use_model=use_model))

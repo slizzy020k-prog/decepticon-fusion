@@ -16,6 +16,9 @@ from typing import Any
 from decepticon_core.fusion.contracts import FrameworkOrigin
 from decepticon_fusion.api_spec import MAX_SPEC_CHARS, SpecParseError, analyze_spec
 from decepticon_fusion.backup import create_workspace_backup, restore_workspace_backup
+from decepticon_fusion.defense import analyze_log
+from decepticon_fusion.knowledge import MAX_DOCUMENT_BYTES, KnowledgeError
+from decepticon_fusion.knowledge_api import search_knowledge
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.paths import default_workspace_path
 from decepticon_fusion.pentestagent_adapter import BUILTIN_PLAYBOOKS
@@ -53,6 +56,36 @@ def _open_browser_when_ready(server: Any, url: str) -> None:
             print(f"Open the Fusion dashboard in your browser: {url}", flush=True)
 
 
+def _knowledge_command(cp: DecepticonFusionControlPlane, args: argparse.Namespace) -> int:
+    def read(path: str) -> str:
+        if Path(path).stat().st_size > MAX_DOCUMENT_BYTES:
+            raise KnowledgeError("File exceeds the 5 MiB limit")
+        return Path(path).read_text(encoding="utf-8-sig", errors="replace")
+
+    try:
+        if args.kb_cmd == "list":
+            payload: Any = cp.knowledge.list_datasets()
+        elif args.kb_cmd == "import":
+            payload = cp.knowledge.import_document(
+                args.dataset,
+                Path(args.file).name,
+                read(args.file),
+                licence=args.licence,
+                source_url=args.source_url,
+            )
+        elif args.kb_cmd == "search":
+            payload = search_knowledge(cp, args.query)
+        elif args.kb_cmd == "delete":
+            payload = {"deleted": cp.knowledge.delete_dataset(args.dataset_id)}
+        else:
+            payload = analyze_log(read(args.file))
+    except (OSError, ValueError) as exc:
+        print(f"Knowledge base request failed: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="decepticon-fusion")
     parser.add_argument(
@@ -78,6 +111,21 @@ def main(argv: list[str] | None = None) -> int:
         "analyze-api-spec", help="Inventory an OpenAPI, Swagger or Postman file offline"
     )
     p_spec.add_argument("file")
+
+    p_kb = sub.add_parser("knowledge", help="Manage the local knowledge base")
+    kb = p_kb.add_subparsers(dest="kb_cmd", required=True)
+    kb.add_parser("list", help="List imported datasets")
+    kb_import = kb.add_parser("import", help="Import one local text document")
+    kb_import.add_argument("file")
+    kb_import.add_argument("--dataset", required=True)
+    kb_import.add_argument("--licence", required=True)
+    kb_import.add_argument("--source-url", default="")
+    kb_search = kb.add_parser("search", help="Search with source citations")
+    kb_search.add_argument("query")
+    kb_delete = kb.add_parser("delete", help="Delete a dataset by id")
+    kb_delete.add_argument("dataset_id", type=int)
+    kb_log = kb.add_parser("analyze-log", help="Rule-based triage of a local log file")
+    kb_log.add_argument("file")
 
     p_backup = sub.add_parser("backup", help="Create a local, integrity-checked workspace backup")
     p_backup.add_argument("--output", default=None, help="Destination zip path")
@@ -168,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             return 0
+        if args.cmd == "knowledge":
+            return _knowledge_command(cp, args)
         if args.cmd == "backup":
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
             output = Path(args.output) if args.output else cp.layout.backups / f"Fusion-{stamp}.zip"

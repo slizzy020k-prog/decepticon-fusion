@@ -46,7 +46,13 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"AIza[0-9A-Za-z_\-]{20,}"), "[REDACTED_GOOGLE_KEY]"),
     (re.compile(r"ghp_[A-Za-z0-9]{20,}"), "[REDACTED_GH_TOKEN]"),
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9\._\-]{12,}"), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)(password|passwd|secret|api_key)\s*[:=]\s*[^\s,;\"']+"), r"\1=[REDACTED]"),
+    (
+        re.compile(
+            r"""(?i)(password|passwd|secret|api[_-]?key)["']?\s*[:=]\s*"""
+            r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s,;"']+)"""
+        ),
+        r"\1=[REDACTED]",
+    ),
 )
 
 

@@ -14,6 +14,10 @@ Which upstream source is included, excluded or still pending is recorded in
 Review an API specification offline with
 `decepticon-fusion analyze-api-spec <file>` or from **Asset Intelligence**.
 
+The **Knowledge Base** imports your own documents for local search, cited
+answers and log triage; see the
+[Phase 4 capability matrix](docs/operations/phase-4-capability-matrix.md).
+
 ## What This Project Does
 
 | Framework | Role in Decepticon Fusion | Key Capabilities Integrated |
