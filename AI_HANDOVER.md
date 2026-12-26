@@ -45,17 +45,18 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 
 ## Verification and limitations
 
-- Linux development environment, Python 3.13: 21 Fusion contract/integration/regression tests passed, including loopback streaming for Ollama and OpenAI-compatible providers, cancellation, stale role warnings, structured inference, and usage persistence after restart.
+- Linux development environment, Python 3.13: 22 Fusion contract/integration/regression tests passed, including loopback streaming for Ollama and OpenAI-compatible providers, cancellation, stale role warnings, structured inference, and usage persistence after restart.
 - Ruff passed for the changed Fusion modules and tests; Python compilation and `git diff --check` passed.
 - The lockfile passes `uv lock --check` on the documented minimum supported `uv` 0.13.14.
 - Local dashboard startup and key API routes were checked on loopback. Host-rebinding and cross-origin write requests returned 403; the dashboard returned a CSP nonce and the favicon returned 204.
 - TestClient currently emits a Starlette deprecation warning because its compatibility adapter uses `httpx`; the tests still pass.
-- The first native Windows workflow run stopped on a PowerShell parser error. Later runs passed setup, workspace status, and source dashboard startup on loopback. The latest run also confirmed shutdown released the listener, backup/restore worked, and the one-folder package built. It stopped before launching the executable because PowerShell rejected an empty argument array; the smoke helper now permits a no-argument launch. The executable launch and artifact upload still need a passing run on the current exact commit.
+- The manual Windows smoke workflow passed on December 25, 2026, for code commit `37bd9e113ad6606ab39c87c39e808520289eabdb`: clean-checkout setup/status, source launch bound to `127.0.0.1:18765` with URL output, non-loopback bind rejection, Ctrl+C shutdown and port release, backup restore to a separate workspace, one-folder package build and launch on `127.0.0.1:8765`, browser-process invocation, packaged-app shutdown, and artifact upload all passed. The `decepticon-fusion-windows` artifact is available from [workflow run 51863891998](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51863891998).
+- The successful `windows-latest` job ran on Microsoft Windows Server 2025 build `10.0.26100`, not Windows 11 client. It verifies native Windows setup/package behavior but does not prove Windows 11 desktop compatibility. GitHub's hosted runner has no interactive desktop; browser-process invocation passed, but the page was not visually checked. Repeat on a Windows 11 machine or self-hosted runner before claiming Windows 11 client readiness.
 - No live local model was installed or downloaded. Advanced model capability detection and the full monorepo test suite remain unverified.
 - The dashboard has no account login; keep it loopback-only.
 
 ## Remaining verification
 
-1. Pass the manual Windows workflow on the current main commit, including setup, loopback launch, backup/restore, package launch, and graceful shutdown.
+1. Repeat the Windows smoke workflow on a Windows 11 client or self-hosted runner to verify desktop compatibility.
 2. Test a supported local inference server on loopback without downloading model weights as part of routine development.
 3. Run broader repository tests after the focused Fusion checks.
