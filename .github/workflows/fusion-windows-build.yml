@@ -9,19 +9,103 @@ permissions:
 jobs:
   windows-smoke:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
-          python-version: '3.13'
-      - uses: astral-sh/setup-uv@v6
+          python-version: '3.13.18'
+          cache: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: '0.13.14'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Verify locked environment and Fusion tests
+        shell: pwsh
+        run: |
+          $diagnostics = Join-Path $env:RUNNER_TEMP 'fusion-windows-diagnostics'
+          New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
+          uv --version 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tool-versions.log')
+          python --version 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tool-versions.log') -Append
+          uv lock --check 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'lock-check.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --locked --project packages/decepticon-fusion `
+            --with pytest==9.0.3 --with httpx==0.28.1 `
+            pytest -q packages/decepticon/tests/unit/test_fusion_phase2.py 2>&1 |
+            Tee-Object -FilePath (Join-Path $diagnostics 'fusion-tests.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --locked --project packages/decepticon-fusion `
+            --with ruff==0.15.14 `
+            ruff check packages/decepticon-fusion/decepticon_fusion `
+              packages/decepticon/tests/unit/test_fusion_phase2.py 2>&1 |
+            Tee-Object -FilePath (Join-Path $diagnostics 'ruff.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Audit locked Fusion runtime dependencies
+        shell: pwsh
+        run: |
+          $diagnostics = Join-Path $env:RUNNER_TEMP 'fusion-windows-diagnostics'
+          New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
+          $requirements = Join-Path $env:RUNNER_TEMP 'fusion-runtime-requirements.txt'
+          uv export --locked --project packages/decepticon-fusion `
+            --format requirements.txt --no-emit-project --no-emit-local `
+            --no-dev --no-hashes --output-file $requirements 2>&1 |
+            Tee-Object -FilePath (Join-Path $diagnostics 'dependency-export.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv tool run --from pip-audit==2.9.0 pip-audit `
+            --disable-pip --no-deps --requirement $requirements 2>&1 |
+            Tee-Object -FilePath (Join-Path $diagnostics 'pip-audit.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run setup, backup, restore, launcher, and package smoke checks
         shell: pwsh
         run: ./scripts/verify-fusion-windows.ps1
-      - uses: actions/upload-artifact@v4
+      - name: Create package checksums
+        if: always()
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'fusion-windows-package\DecepticonFusion'
+          if (-not (Test-Path -LiteralPath $package -PathType Container)) {
+            Write-Warning "Package directory not found; no checksum file was created."
+            exit 0
+          }
+          $checksums = Join-Path $env:RUNNER_TEMP 'fusion-windows-package\SHA256SUMS.txt'
+          $root = (Resolve-Path -LiteralPath $package).Path
+          Get-ChildItem -LiteralPath $root -File -Recurse |
+            Sort-Object FullName |
+            ForEach-Object {
+              $relative = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
+              $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $relative"
+            } | Set-Content -LiteralPath $checksums -Encoding ascii
+          Get-Content -LiteralPath $checksums
+      - name: Stop any remaining smoke-test process trees
+        if: always()
+        shell: pwsh
+        run: |
+          $processLog = Join-Path $env:RUNNER_TEMP 'fusion-windows-process-ids.txt'
+          if (Test-Path -LiteralPath $processLog) {
+            Get-Content -LiteralPath $processLog | ForEach-Object {
+              if ($_ -match '^\d+$') {
+                & taskkill.exe /PID ([int]$_) /T /F 2>$null | Out-Null
+              }
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
         with:
           name: decepticon-fusion-windows
-          path: ${{ runner.temp }}/fusion-windows-package/DecepticonFusion/
-          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/fusion-windows-package/DecepticonFusion/
+            ${{ runner.temp }}/fusion-windows-package/SHA256SUMS.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: decepticon-fusion-windows-diagnostics
+          path: |
+            ${{ runner.temp }}/decepticon-fusion-smoke-*/logs/
+            ${{ runner.temp }}/fusion-windows-process-ids.txt
+            ${{ runner.temp }}/fusion-windows-diagnostics/
+          if-no-files-found: warn
           retention-days: 14

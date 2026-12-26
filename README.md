@@ -4,6 +4,11 @@
 
 > See [AI_HANDOVER.md](AI_HANDOVER.md) for the full technical handover, [docs/architecture/decepticon-fusion-integration.md](docs/architecture/decepticon-fusion-integration.md) for the capability matrix, and [LICENSING_REPORT.md](LICENSING_REPORT.md) for upstream provenance and AGPL-3.0 isolation boundaries.
 
+The maintained Phase 3 implementation and evidence checklist is in
+[docs/operations/phase-3-requirements-checklist.md](docs/operations/phase-3-requirements-checklist.md).
+See [local inference compatibility](docs/operations/local-inference-compatibility.md)
+for supported provider boundaries and unverified runtimes.
+
 ## What This Project Does
 
 | Framework | Role in Decepticon Fusion | Key Capabilities Integrated |
@@ -22,27 +27,29 @@
   - `CLOUD`: remains an explicit operator choice. The dashboard requires confirmation before changing away from `LOCAL_ONLY`; no provider failover silently switches to cloud.
 - **Local & Cloud AI Router** (`decepticon_fusion.model_routing`):
   - Supports **Ollama**, **LM Studio**, **llama.cpp**, and explicit OpenAI-compatible endpoints; optional OpenAI-compatible cloud endpoints require the selected privacy mode and credentials.
-  - Model discovery, connectivity probing, a local dashboard inference test form, structured JSON validation, concurrency slots, persistent role assignments, and durable token/latency summaries.
+  - Model discovery, explicit connectivity tests, manually registered local model IDs, a dashboard inference test form, structured JSON validation, concurrency slots, persistent role assignments, and durable token/latency summaries.
+  - Unknown model size, architecture, VRAM use, and quantization are not fabricated; custom model registration does not validate compatibility.
 - **Hardware-Aware Execution** (`decepticon_fusion.hardware`):
   - Auto-detects CPU, RAM, disk, and dedicated NVIDIA VRAM (never conflating shared RAM with dedicated VRAM).
   - `LITE` (targeted at Windows 11 + 16GB RAM + 6–8GB RTX 3050), `STANDARD`, and `PERFORMANCE` profiles with memory-pressure throttling.
 - **Unified Dashboard & Reporting** (`decepticon_fusion.dashboard`, `decepticon_fusion.reporting`):
-  - Offline-capable dark dashboard (`DECEPTICON`) wired to the local FastAPI control plane, with safe text rendering, same-origin write checks, and engagement-filtered memory search.
+  - Offline-capable dark dashboard (`DECEPTICON FUSION`) wired to the local FastAPI control plane, with safe text rendering, same-origin write checks, selectable engagements, local audit history, and engagement-filtered memory search.
   - Local SQLite state, additive schema migration, workspace backups, and restore into a new or empty directory.
   - Exports **Markdown**, **JSON**, and **SARIF 2.1.0** reports linked to SHA-256 verified evidence.
+  - Dashboard restore, PDF export, interactive asset graph rendering, and per-token inference speed are not available; restore is supported by the CLI.
 
 ## Quick Start
 
 ```powershell
-# Install Python 3.13 and uv 0.13.14 or newer, then set up the local runtime
-uv python install 3.13
+# Install uv 0.13.14 or newer from https://docs.astral.sh/uv/getting-started/installation/
+# Setup installs the pinned Python runtime.
 .\scripts\setup-fusion-windows.ps1
 
 # Start the loopback-only dashboard and open the system browser
 .\scripts\fusion-launch.ps1 -Port 8765
 ```
 
-The launcher stores the default workspace in `%LOCALAPPDATA%\DecepticonFusion`. It does not install model weights or require Replit, a cloud AI service, or a Replit subscription. A local inference provider such as Ollama must be installed and started separately. If no browser opens, the launcher prints the local URL.
+Setup uses Python 3.13.18 and the locked Fusion dependencies. The launcher stores the default workspace in `%LOCALAPPDATA%\DecepticonFusion`. It does not install model weights or require Replit, a cloud AI service, or a Replit subscription. There is no guided setup wizard; configure an installed local provider from **AI Models** and test its connection. A provider such as Ollama must be installed and started separately. If no browser opens, the launcher prints the local URL.
 
 Build the one-folder Windows package on Windows 11 with:
 
@@ -50,4 +57,4 @@ Build the one-folder Windows package on Windows 11 with:
 .\scripts\build-fusion-windows.ps1
 ```
 
-The package build has not been run on native Windows in this Replit environment. A manual-only Windows runner workflow is available at `.github/workflows/fusion-windows-build.yml`. For CLI, backups, restore, optional WSL2/Docker services, and local test commands, see [docs/operations/decepticon-fusion-deployment.md](docs/operations/decepticon-fusion-deployment.md). For main-only development and repository boundaries, see [AGENTS.md](AGENTS.md) and [GOAL.md](GOAL.md).
+An earlier one-folder package smoke run passed on a Windows Server 2025 hosted runner; that does not prove this revision or Windows 11 desktop behavior. The manual-only workflow at `.github/workflows/fusion-windows-build.yml` now runs the focused Fusion tests, Ruff, a dependency audit, loopback and backup/restore checks, package build/smoke, checksums, and diagnostic artifact retention. It has not yet run against this revision. For CLI, backups, restore, optional WSL2/Docker services, and local test commands, see [docs/operations/decepticon-fusion-deployment.md](docs/operations/decepticon-fusion-deployment.md). For main-only development and repository boundaries, see [AGENTS.md](AGENTS.md) and [GOAL.md](GOAL.md).

@@ -54,8 +54,8 @@ class ModelDescriptor(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
     supports_tools: bool | None = None
     supports_structured_output: bool | None = None
-    estimated_vram_mb: int = 4800
-    quantization: str = "Q4_K_M"
+    estimated_vram_mb: int | None = None
+    quantization: str | None = None
     custom: bool = False
 
 
@@ -332,6 +332,11 @@ class FusionModelRouter:
         with self._state_lock:
             return list(self._models.values())
 
+    def active_inference_count(self) -> int:
+        """Return the number of currently tracked inference streams."""
+        with self._state_lock:
+            return len(self._active_inference)
+
     def _replace_provider_models(
         self,
         provider_name: str,
@@ -340,7 +345,7 @@ class FusionModelRouter:
         """Replace a provider's discovered catalog after a complete successful scan."""
         with self._state_lock:
             for key, model in list(self._models.items()):
-                if model.provider_name == provider_name:
+                if model.provider_name == provider_name and not model.custom:
                     self._models.pop(key, None)
             for model in models:
                 key = f"{model.provider_name}:{model.model_id}"
@@ -988,16 +993,16 @@ class FusionModelRouter:
     def recommend_models(hw: HardwareInfo) -> list[dict[str, Any]]:
         if hw.dedicated_vram_mb >= 12000:
             return [
-                {"model": "qwen2.5-coder:14b-instruct-q4_K_M", "role": "code_analysis", "vram_mb": 9000},
-                {"model": "llama3.1:8b-instruct-q5_K_M", "role": "general_reasoning", "vram_mb": 5800},
+                {"model": "qwen2.5-coder:14b-instruct-q4_K_M", "role": "code_analysis"},
+                {"model": "llama3.1:8b-instruct-q5_K_M", "role": "general_reasoning"},
             ]
         if hw.dedicated_vram_mb >= 6000:
             return [
-                {"model": "qwen2.5-coder:7b-instruct-q4_K_M", "role": "code_analysis", "vram_mb": 4700},
-                {"model": "llama3.1:8b-instruct-q4_K_M", "role": "general_reasoning", "vram_mb": 4900},
-                {"model": "nomic-embed-text", "role": "embeddings", "vram_mb": 300},
+                {"model": "qwen2.5-coder:7b-instruct-q4_K_M", "role": "code_analysis"},
+                {"model": "llama3.1:8b-instruct-q4_K_M", "role": "general_reasoning"},
+                {"model": "nomic-embed-text", "role": "embeddings"},
             ]
         return [
-            {"model": "qwen2.5:3b-instruct-q4_K_M", "role": "general_reasoning", "vram_mb": 0},
-            {"model": "nomic-embed-text", "role": "embeddings", "vram_mb": 0},
+            {"model": "qwen2.5:3b-instruct-q4_K_M", "role": "general_reasoning"},
+            {"model": "nomic-embed-text", "role": "embeddings"},
         ]

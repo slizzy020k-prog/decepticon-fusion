@@ -57,6 +57,9 @@ async function waitFor(expression, description) {
   const state = await evaluate(
     `JSON.stringify({url: location.href, status: document.querySelector('#role-assignment-status')?.textContent, ` +
       `appStatus: document.querySelector('#app-status')?.textContent, ` +
+      `providerStatus: document.querySelector('#provider-status-list')?.textContent, ` +
+      `providerButtonDisabled: document.querySelector('#provider-status-list button')?.disabled, ` +
+      `testProviderType: typeof testProvider, ` +
       `model: document.querySelector('#assignment-model')?.value, ` +
       `models: document.querySelector('#models-json')?.textContent})`,
   );
@@ -102,6 +105,20 @@ if (mode === "setup") {
     "Array.from(document.querySelector('#discover-provider').options).some(o => o.value === 'loopback-fixture')",
     "configured provider in discovery selector",
   );
+  await waitFor(
+    "document.querySelector('#app-status').textContent.includes('Provider registered.')",
+    "provider setup refresh completion",
+  );
+
+  await waitFor(
+    "document.querySelector('#provider-status-list').textContent.includes('Configured; connection not tested')",
+    "provider health labeled as untested",
+  );
+  await click("#provider-status-list button");
+  await waitFor(
+    "document.querySelector('#provider-status-list').textContent.includes('reachable')",
+    "loopback provider connection check",
+  );
 
   await click("#discover-models");
   await waitFor(
@@ -121,6 +138,45 @@ if (mode === "setup") {
   if (!small || small[2] !== "2,048") {
     throw new Error(`small-model context window was not displayed: ${JSON.stringify(small)}`);
   }
+
+  await setValue("#custom-provider", "loopback-fixture");
+  await setValue("#custom-model-id", "operator-model-q4");
+  await setValue("#custom-context", "8192");
+  await click("#register-custom-model");
+  await waitFor(
+    "Array.from(document.querySelector('#assignment-model').options).some(o => o.value === 'loopback-fixture:operator-model-q4')",
+    "registered custom local model",
+  );
+  await waitFor(
+    "document.querySelector('#custom-model-status').textContent.includes('compatibility was not probed')",
+    "custom model compatibility disclosure",
+  );
+  const customModel = await evaluate(
+    `JSON.parse(document.querySelector('#models-json').textContent).models.find(m => m.model_id === 'operator-model-q4')`,
+  );
+  if (!customModel?.custom || customModel.estimated_vram_mb !== null ||
+      customModel.quantization !== null || customModel.context_window !== 8192) {
+    throw new Error(`custom model metadata was not kept explicit: ${JSON.stringify(customModel)}`);
+  }
+  const customStatus = await evaluate(
+    `document.querySelector('#custom-model-status').textContent`,
+  );
+  if (!customStatus.includes('compatibility was not probed')) {
+    throw new Error("custom model registration implied provider compatibility");
+  }
+
+  await setValue("#eng-name", "browser-fixture-engagement");
+  await setValue("#eng-targets", "127.0.0.1");
+  await click("#create-engagement");
+  await waitFor(
+    "document.querySelector('#current-engagement').selectedOptions[0]?.textContent.includes('browser-fixture-engagement')",
+    "selected local test engagement",
+  );
+  await click('.nav-btn[data-page="activity"]');
+  await waitFor(
+    "document.querySelector('#activity-json').textContent.includes('create_engagement')",
+    "persisted local activity audit",
+  );
 
   await setValue("#assignment-role", "defensive_security");
   await setValue("#assignment-model", "loopback-fixture:fixture-model:7b");
@@ -151,7 +207,12 @@ if (mode === "setup") {
     "document.querySelector('#role-assignment-status').textContent.includes('Saved assignment: loopback-fixture:small-context:3b')",
     "saved small-model role assignment",
   );
-  console.log(JSON.stringify({assignment: "loopback-fixture:small-context:3b", limits}));
+  console.log(JSON.stringify({
+    assignment: "loopback-fixture:small-context:3b",
+    customModel: customModel.model_id,
+    engagement: "browser-fixture-engagement",
+    limits,
+  }));
 } else if (mode === "restart-check") {
   if (!providerUrl) throw new Error("restart-check mode requires the loopback provider URL");
   await waitFor(
