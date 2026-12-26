@@ -13,6 +13,14 @@ Evidence labels:
 
 No **LIVE** real-model, real-dataset, Windows 11 or RTX 3050 result is claimed.
 
+The exact-head Windows package workflow passed all six test groups and the
+packaged-app smoke checks on a hosted Windows Server runner. The first portable
+Windows x64 package, [v0.1.0](https://github.com/slizzy020k-prog/decepticon-fusion/releases/tag/v0.1.0),
+was published from commit `8f273179199ffe32d832cedf1444383650b15cde`; see the
+[workflow evidence](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51999343368).
+This verifies the hosted package path, not Windows 11 desktop behavior or target
+GPU performance.
+
 | Capability | Status and destination | Tests / runtime evidence | Limits |
 |---|---|---|---|
 | Dataset catalogue | Implemented in `knowledge_catalog.py`; dashboard shows references only | SIM, UI | The catalogue repository has no licence notice; links may be stale. Catalogue entries and dataset licences are marked unverified. |
