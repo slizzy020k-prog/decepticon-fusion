@@ -133,6 +133,8 @@ jobs:
         if: always()
         with:
           name: decepticon-fusion-windows
+          # SHA256SUMS.txt covers bundled dot-directories, so they must be uploaded.
+          include-hidden-files: true
           path: |
             ${{ runner.temp }}/fusion-windows-package/DecepticonFusion/
             ${{ runner.temp }}/fusion-windows-package/SHA256SUMS.txt
