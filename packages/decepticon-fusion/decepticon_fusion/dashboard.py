@@ -407,8 +407,10 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="label">Security log analysis (not stored)</div>
-      <div class="row"><input type="file" id="kb-log" accept=".log,.txt,.json,.jsonl,.csv"><button class="btn" id="kb-analyze">Analyze log</button><button class="btn" id="kb-guidance">Secure coding and remediation</button><button class="btn" id="kb-evaluate">Evaluate rules</button><button class="btn" id="kb-evaluate-model">Evaluate local model</button><button class="btn" id="kb-evaluate-retrieval">Evaluate keyword retrieval</button><button class="btn" id="kb-evaluate-semantic">Evaluate local semantic retrieval</button></div>
-      <p class="notice">Evaluations use fixed synthetic fixtures. Local model buttons make explicit loopback inference requests; they do not use imported documents or change model weights.</p>
+      <div class="row"><input type="file" id="kb-log" accept=".log,.txt,.json,.jsonl,.csv"><button class="btn" id="kb-analyze">Analyze log</button><button class="btn" id="kb-guidance">Secure coding and remediation</button><button class="btn" id="kb-evaluate">Evaluate rules</button><button class="btn" id="kb-evaluate-model">Evaluate local model</button><button class="btn" id="kb-evaluate-retrieval">Evaluate synthetic keyword retrieval</button><button class="btn" id="kb-evaluate-semantic">Evaluate synthetic semantic retrieval</button></div>
+      <p class="notice">Synthetic retrieval checks use fixed fixtures only. Local model buttons make explicit loopback inference requests; they do not use imported documents or change model weights.</p>
+      <div class="row"><input type="file" id="kb-retrieval-manifest" accept=".json"><button class="btn" id="kb-evaluate-local-retrieval">Evaluate reviewed local corpus</button><button class="btn" id="kb-evaluate-local-semantic">Evaluate local corpus with embeddings</button></div>
+      <p class="notice">Choose a local JSON question manifest. Evaluation searches only the listed datasets that have operator-reviewed licence and provenance metadata. The manifest is sent to this local Fusion service for the request and is not saved or downloaded.</p>
       <pre id="kb-analysis">Heuristic results to verify.</pre>
     </div>
     <div class="card">
@@ -1361,6 +1363,22 @@ async function kbRun(target, action) {
 function kbPost(path, body) {
   return api(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
 }
+async function kbEvaluateLocalRetrieval(useLocalEmbeddings) {
+  const file = document.getElementById('kb-retrieval-manifest').files[0];
+  if (!file) { showStatus('Choose a local retrieval question manifest first.'); return; }
+  if (file.size > 256 * 1024) { showStatus('Question manifest exceeds the 256 KiB limit.'); return; }
+  let manifest;
+  try {
+    manifest = JSON.parse(await file.text());
+  } catch (error) {
+    showStatus('Question manifest must contain valid JSON.');
+    return;
+  }
+  const suffix = useLocalEmbeddings ? '?use_local_embeddings=true' : '';
+  return kbRun('kb-analysis', () => kbPost(
+    `/api/knowledge/evaluate-retrieval/local${suffix}`, manifest,
+  ));
+}
 function kbImport() {
   const file = document.getElementById('kb-file').files[0];
   const dataset = document.getElementById('kb-dataset').value.trim();
@@ -1682,6 +1700,8 @@ document.getElementById('kb-evaluate').addEventListener('click', () => kbRun('kb
 document.getElementById('kb-evaluate-model').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate?use_model=true', {method: 'POST'})));
 document.getElementById('kb-evaluate-retrieval').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate-retrieval', {method: 'POST'})));
 document.getElementById('kb-evaluate-semantic').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate-retrieval?use_local_embeddings=true', {method: 'POST'})));
+document.getElementById('kb-evaluate-local-retrieval').addEventListener('click', () => kbEvaluateLocalRetrieval(false));
+document.getElementById('kb-evaluate-local-semantic').addEventListener('click', () => kbEvaluateLocalRetrieval(true));
 document.querySelector('[data-page="knowledge"]').addEventListener('click', () => refreshKnowledge().catch(showError));
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);

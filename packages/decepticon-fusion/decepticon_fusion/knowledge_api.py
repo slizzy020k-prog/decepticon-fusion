@@ -19,6 +19,7 @@ from decepticon_fusion.knowledge import (
     KnowledgeError,
     build_grounded_prompt,
     cited_sources,
+    evaluate_local_corpus_retrieval,
 )
 from decepticon_fusion.knowledge import evaluate_retrieval as evaluate_knowledge_retrieval
 from decepticon_fusion.knowledge_catalog import dataset_catalogue
@@ -52,6 +53,43 @@ class SourceRequest(BaseModel):
 
 class CvssRequest(BaseModel):
     vector: str = Field(min_length=1, max_length=1000)
+
+
+class RetrievalDocumentReference(BaseModel):
+    dataset: str = Field(min_length=1, max_length=120)
+    document: str = Field(min_length=1, max_length=200)
+
+
+class RetrievalEvaluationQuestion(BaseModel):
+    question_id: str = Field(default="", max_length=120)
+    question: str = Field(min_length=1, max_length=2000)
+    answerable: bool = True
+    expected_answer: str | None = Field(default=None, max_length=3000)
+    relevant_documents: list[RetrievalDocumentReference] = Field(
+        default_factory=list, max_length=20
+    )
+    expected_citations: list[str] = Field(default_factory=list, max_length=20)
+    difficulty: str = Field(default="medium", max_length=20)
+    category: str = Field(default="general", max_length=80)
+    test_type: str = Field(default="standard", max_length=40)
+
+
+class LocalRetrievalCorpusMetadata(BaseModel):
+    name: str = Field(default="", max_length=200)
+    version: str = Field(default="", max_length=40)
+    scope: str = Field(default="", max_length=1000)
+    licence: str = Field(default="", max_length=200)
+    source_url: str = Field(default="", max_length=500)
+    licence_url: str = Field(default="", max_length=500)
+    provenance: str = Field(default="", max_length=1000)
+
+
+class LocalRetrievalEvaluationRequest(BaseModel):
+    dataset_names: list[str] = Field(min_length=1, max_length=20)
+    questions: list[RetrievalEvaluationQuestion] = Field(min_length=1, max_length=500)
+    corpus_metadata: LocalRetrievalCorpusMetadata = Field(
+        default_factory=LocalRetrievalCorpusMetadata
+    )
 
 
 def local_embedder(cp: DecepticonFusionControlPlane) -> tuple[Embedder, str] | None:
@@ -262,4 +300,42 @@ def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) ->
             "resource_profile": cp.governor.profile.name.value,
         }
         result["benchmark"]["provider"] = model
+        return result
+
+    @app.post("/api/knowledge/evaluate-retrieval/local")
+    def run_local_corpus_retrieval_evaluation(
+        req: LocalRetrievalEvaluationRequest,
+        use_local_embeddings: bool = False,
+    ) -> dict[str, Any]:
+        selected = local_embedder(cp) if use_local_embeddings else None
+        if use_local_embeddings and selected is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Assign a local model to the embeddings role before semantic evaluation",
+            )
+        embed, model = selected if selected else (None, None)
+        result = guarded(
+            lambda: evaluate_local_corpus_retrieval(
+                cp.knowledge,
+                dataset_names=req.dataset_names,
+                questions=[item.model_dump() for item in req.questions],
+                corpus_metadata=req.corpus_metadata.model_dump(),
+                embed=embed,
+                embed_model=model,
+            )
+        )
+        hardware = HardwareDetector.detect(str(cp.workspace_dir))
+        result["benchmark"]["system"] = {
+            "os": hardware.os_name,
+            "cpu_cores": hardware.cpu_cores,
+            "ram_total_gb": hardware.total_ram_gb,
+            "ram_available_gb": hardware.available_ram_gb,
+            "gpu_name": hardware.gpu_name,
+            "vram_total_mb": hardware.dedicated_vram_mb,
+            "vram_used_mb": hardware.used_vram_mb,
+            "vram_free_mb": hardware.free_vram_mb,
+            "gpu_utilization_percent": hardware.gpu_utilization_percent,
+            "process_rss_mb": round(psutil.Process().memory_info().rss / (1024**2), 1),
+            "resource_profile": cp.governor.profile.name.value,
+        }
         return result

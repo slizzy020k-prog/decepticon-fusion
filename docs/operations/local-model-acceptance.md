@@ -97,13 +97,98 @@ speed uses provider counts when available and an approximate text-size estimate
 otherwise. Run it only with a model already installed by the operator, and do
 not treat a loopback fixture or a non-RTX host as target hardware acceptance.
 
-The **Knowledge Base** page separately evaluates four temporary synthetic
-defensive documents. It reports SQLite import/index time, retrieval query
-latencies and accuracy, and, when a local embeddings role is assigned, embedding
-index time and the model identifier. Hardware and process snapshots are included.
-Without an assigned embedding model, the report labels embeddings
-`not_configured`; cancellation is always labeled `not_measured` because the
-bounded evaluation is synchronous. Neither evaluation reads imported documents.
+The **Knowledge Base** page keeps a synthetic retrieval smoke test separate from
+the optional local-corpus evaluation. The smoke test indexes four synthetic
+defensive documents in temporary SQLite; it does not measure relevance on real
+guidance.
+
+For external references, first import a small, sanitized set of operator-held
+documents into the local Knowledge Base. Review the licence and provenance for
+each source before import. Use a separate dataset for each distinct source and
+licence/provenance scope, and mark it reviewed only after checking its publisher
+licence, source reference, and provenance note. The evaluator refuses selected
+datasets without that review metadata. Do not download or redistribute external
+references automatically. Keep external documents, question manifests,
+databases, and private reports outside Git, or under the ignored `workspace/`
+directory. Fusion stores its knowledge database in its private local workspace.
+
+The repository also contains an original, synthetic, Apache-2.0 corpus for
+repeatable tests at
+`packages/decepticon/tests/fixtures/defensive_retrieval_v1/`. It contains 50
+documents and 150 labelled questions, including conflicting, unanswerable,
+negative, and instruction-resistance cases. It is not real-world guidance and
+does not replace review of external references.
+
+Run the deterministic keyword evaluation from the repository root:
+
+```powershell
+$env:PYTHONPATH = "packages/decepticon-fusion;packages/decepticon-core"
+python scripts\evaluate_defensive_retrieval.py --mode keyword
+```
+
+On Windows, configure an already-installed local embeddings model in Fusion's
+private workspace before requesting semantic measurement. The command below
+runs both the keyword baseline and local-embedding retrieval; it does not
+download a model or generate answers:
+
+```powershell
+python scripts\evaluate_defensive_retrieval.py --mode both
+```
+
+The semantic run embeds the synthetic documents in temporary in-memory SQLite,
+then measures retrieval latency and relevance. Its report records the local
+model identifier, embedding-index time, OS, CPU, RAM, and available GPU
+information. Redirect output only to a private local location if you need to
+retain it; do not commit reports or operational databases. Citation accuracy
+and unsupported-answer frequency remain `not_measured` until a local answer
+model runs against the question set and its claims are checked.
+
+Prepare a local JSON question manifest with exact relevant document names:
+
+```json
+{
+  "dataset_names": ["operator-reviewed-guide"],
+  "questions": [
+    {
+      "question": "How should database queries be parameterized?",
+      "relevant_documents": [
+        {
+          "dataset": "operator-reviewed-guide",
+          "document": "database-safety.md"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Document a balanced set of defensive questions that matches the selected
+references, such as account protection, safe query construction, evidence
+provenance, and dependency update controls. Give every answerable question one
+or more relevant dataset/document pairs. In **Knowledge Base**, choose the local
+manifest and run **Evaluate reviewed local corpus**; use the semantic option
+only when a local embeddings model is already assigned. Fusion sends the
+manifest to its own local API for the request, reads only the selected
+knowledge-base datasets, and neither writes a report/database nor sends source
+text to a remote service. The report lists each question, expected and retrieved
+documents, source/licence/provenance review status, top-1 accuracy, precision@3,
+recall@3, mean reciprocal rank, expected-citation retrieval recall, and
+per-question/average/maximum retrieval latency. It also reports false positives
+for unanswerable questions. A reported review status records the operator's
+metadata flag; it is not legal advice or an independent licence determination.
+Recall@3 is the mean per-question fraction of relevant documents found among the
+first three retrieved chunks, with duplicate document names counted once.
+Precision@3, recall@3, and reciprocal rank are averaged over answerable
+questions. Overall top-1 accuracy includes unanswerable cases, and the report
+also gives answerable-only top-1 accuracy. Query latency includes retrieval and,
+for semantic mode, the local embedding request. Citation accuracy and
+unsupported-answer frequency are explicitly `not_measured` by retrieval-only
+runs; expected-citation retrieval recall is not a claim that generated answers
+are factually supported.
+
+The report includes hardware and process snapshots. Semantic evaluation labels
+the embedding model and status; keyword evaluation reports
+`not_configured`. These bounded evaluations are synchronous.
 
 ## Record results
 

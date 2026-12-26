@@ -494,10 +494,21 @@ class KnowledgeStore:
         limit: int = 5,
         embed: Embedder | None = None,
         embed_model: str | None = None,
+        dataset_names: list[str] | None = None,
     ) -> dict[str, Any]:
         """Keyword (BM25) search, fused with vector similarity when vectors exist."""
         limit = max(1, min(limit, 20))
         terms = re.findall(r"\w+", query[:2000])[:32]
+        selected_datasets = tuple(dict.fromkeys(dataset_names or ()))
+        if dataset_names is not None and not selected_datasets:
+            raise KnowledgeError("Select at least one dataset for a scoped search")
+        dataset_filter = ""
+        dataset_params: tuple[str, ...] = ()
+        if dataset_names is not None:
+            dataset_filter = (
+                " AND d.name IN (" + ",".join("?" for _ in selected_datasets) + ")"
+            )
+            dataset_params = selected_datasets
         keyword: list[int] = []
         semantic: list[int] = []
         with self._lock:
@@ -506,9 +517,12 @@ class KnowledgeStore:
                 keyword = [
                     row[0]
                     for row in self._db.execute(
-                        "SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?"
-                        " ORDER BY rank LIMIT 50",
-                        (expression,),
+                        "SELECT chunk_fts.rowid FROM chunk_fts"
+                        " JOIN chunks c ON c.id = chunk_fts.rowid"
+                        " JOIN documents doc ON doc.id = c.document_id"
+                        " JOIN datasets d ON d.id = doc.dataset_id"
+                        " WHERE chunk_fts MATCH ?" + dataset_filter + " ORDER BY rank LIMIT 50",
+                        (expression, *dataset_params),
                     )
                 ]
         note = None
@@ -519,10 +533,13 @@ class KnowledgeStore:
                     "SELECT c.id, c.vector FROM chunks c JOIN documents doc ON doc.id = c.document_id"
                     " JOIN datasets d ON d.id = doc.dataset_id"
                     " WHERE c.vector IS NOT NULL AND d.embed_model = ? AND d.embedding_dimension = ?"
+                    + dataset_filter
                 )
                 scored = []
                 with self._lock:
-                    cursor = self._db.execute(sql, (embed_model, len(target)))
+                    cursor = self._db.execute(
+                        sql, (embed_model, len(target), *dataset_params)
+                    )
                     try:
                         while rows := cursor.fetchmany(256):
                             for chunk_id, blob in rows:
@@ -548,8 +565,9 @@ class KnowledgeStore:
                     " d.source_url, d.provenance_note, doc.name, doc.sha256,"
                     " c.line_start, c.line_end, c.text FROM chunks c"
                     " JOIN documents doc ON doc.id = c.document_id"
-                    " JOIN datasets d ON d.id = doc.dataset_id WHERE c.id = ?",
-                    (chunk_id,),
+                    " JOIN datasets d ON d.id = doc.dataset_id WHERE c.id = ?"
+                    + dataset_filter,
+                    (chunk_id, *dataset_params),
                 ).fetchone()
             if row is None:
                 continue
@@ -726,3 +744,371 @@ def evaluate_retrieval(
         }
     finally:
         store.close()
+
+
+def evaluate_local_corpus_retrieval(
+    store: KnowledgeStore,
+    *,
+    dataset_names: list[str],
+    questions: list[dict[str, Any]],
+    corpus_metadata: dict[str, str] | None = None,
+    embed: Embedder | None = None,
+    embed_model: str | None = None,
+    embedding_index_ms: float | None = None,
+) -> dict[str, Any]:
+    """Measure scoped retrieval over explicitly selected, operator-reviewed local datasets."""
+    if any(not isinstance(name, str) for name in dataset_names):
+        raise KnowledgeError("Dataset names must be strings")
+    dataset_names = list(dict.fromkeys(name.strip() for name in dataset_names if name.strip()))
+    if not dataset_names:
+        raise KnowledgeError("Select at least one local dataset")
+    if len(dataset_names) > 20:
+        raise KnowledgeError("Select no more than 20 datasets")
+    if not questions or len(questions) > 500:
+        raise KnowledgeError("Provide between 1 and 500 defensive evaluation questions")
+
+    datasets = {item["name"]: item for item in store.list_datasets()}
+    selected: list[dict[str, Any]] = []
+    documents: dict[tuple[str, str], dict[str, Any]] = {}
+    for name in dataset_names:
+        dataset = datasets.get(name)
+        if dataset is None:
+            raise KnowledgeError(f"Selected dataset does not exist: {name}")
+        if not dataset["licence_reviewed"]:
+            raise KnowledgeError(f"Dataset licence and provenance are not operator-reviewed: {name}")
+        if not dataset["licence_url"] or not dataset["source_url"] or not dataset["provenance_note"]:
+            raise KnowledgeError(
+                f"Reviewed dataset must include source, licence, and provenance references: {name}"
+            )
+        selected.append(dataset)
+        for item in dataset["files"]:
+            documents[(name, item["name"])] = item
+    if not documents:
+        raise KnowledgeError("Selected datasets contain no documents")
+    if len(documents) > 100:
+        raise KnowledgeError("Selected corpus exceeds the 100-document evaluation limit")
+
+    normalized_questions: list[dict[str, Any]] = []
+    question_ids: set[str] = set()
+    for index, item in enumerate(questions, start=1):
+        if not isinstance(item, dict):
+            raise KnowledgeError(f"Question {index} must be an object")
+        question_id = item.get("question_id") or f"Q{index:03}"
+        question = item.get("question")
+        relevant = item.get("relevant_documents")
+        answerable = item.get("answerable", True)
+        if not isinstance(question_id, str) or not question_id.strip():
+            raise KnowledgeError(f"Question {index} must have a non-empty question_id")
+        if question_id in question_ids:
+            raise KnowledgeError(f"Question id is repeated: {question_id}")
+        question_ids.add(question_id)
+        if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+            raise KnowledgeError(f"Question {index} must contain 1–2000 characters")
+        if not isinstance(answerable, bool):
+            raise KnowledgeError(f"Question {index} answerable must be true or false")
+        if not isinstance(relevant, list) or len(relevant) > 20:
+            raise KnowledgeError(
+                f"Question {index} may name at most 20 relevant documents"
+            )
+        if answerable and not relevant:
+            raise KnowledgeError(f"Answerable question {index} needs relevant documents")
+        if not answerable and relevant:
+            raise KnowledgeError(f"Unanswerable question {index} must not name relevant documents")
+        expected: list[tuple[str, str]] = []
+        for ref in relevant:
+            if not isinstance(ref, dict):
+                raise KnowledgeError(f"Question {index} document references must be objects")
+            dataset = ref.get("dataset")
+            document = ref.get("document")
+            if not isinstance(dataset, str) or not isinstance(document, str):
+                raise KnowledgeError(f"Question {index} document references need dataset and document names")
+            key = (dataset, document)
+            if key not in documents:
+                raise KnowledgeError(
+                    f"Question {index} references a document outside the selected corpus"
+                )
+            if key not in expected:
+                expected.append(key)
+        expected_citations = item.get("expected_citations", [])
+        if not isinstance(expected_citations, list) or any(
+            not isinstance(citation, str) or not citation.strip()
+            for citation in expected_citations
+        ):
+            raise KnowledgeError(f"Question {index} expected_citations must be non-empty strings")
+        if len(expected_citations) > 20:
+            raise KnowledgeError(f"Question {index} may name at most 20 expected citations")
+        if not answerable and expected_citations:
+            raise KnowledgeError(f"Unanswerable question {index} must not expect citations")
+        if any(
+            not any(Path(document).stem == citation for _, document in expected)
+            for citation in expected_citations
+        ):
+            raise KnowledgeError(
+                f"Question {index} expected citations must identify its relevant documents"
+            )
+        expected_answer = item.get("expected_answer")
+        if expected_answer is not None and (
+            not isinstance(expected_answer, str) or len(expected_answer) > 3000
+        ):
+            raise KnowledgeError(f"Question {index} expected_answer exceeds 3000 characters")
+        difficulty = item.get("difficulty", "medium")
+        category = item.get("category", "general")
+        test_type = item.get("test_type", "standard")
+        for label, value, max_length in (
+            ("difficulty", difficulty, 20),
+            ("category", category, 80),
+            ("test_type", test_type, 40),
+        ):
+            if not isinstance(value, str) or not value.strip() or len(value) > max_length:
+                raise KnowledgeError(f"Question {index} has an invalid {label}")
+        normalized_questions.append(
+            {
+                "question_id": question_id.strip(),
+                "question": question.strip(),
+                "answerable": answerable,
+                "expected": expected,
+                "expected_answer": expected_answer,
+                "expected_citations": list(dict.fromkeys(expected_citations)),
+                "difficulty": difficulty,
+                "category": category,
+                "test_type": test_type,
+            }
+        )
+
+    results: list[dict[str, Any]] = []
+    query_latencies_ms: list[float] = []
+    for item in normalized_questions:
+        question = item["question"]
+        expected = item["expected"]
+        started = time.perf_counter()
+        found = store.search(
+            question,
+            limit=3,
+            embed=embed,
+            embed_model=embed_model,
+            dataset_names=dataset_names,
+        )
+        query_latencies_ms.append((time.perf_counter() - started) * 1000)
+        retrieved = []
+        retrieved_keys = []
+        for hit in found["hits"]:
+            key = (hit["dataset"], hit["document"])
+            if key not in retrieved_keys:
+                retrieved_keys.append(key)
+                retrieved.append({"dataset": key[0], "document": key[1]})
+        expected_set = set(expected)
+        recalled = sum(key in expected_set for key in retrieved_keys)
+        first_relevant_rank = next(
+            (rank for rank, key in enumerate(retrieved_keys, start=1) if key in expected_set),
+            None,
+        )
+        answerable = item["answerable"]
+        top1_correct = (
+            bool(retrieved_keys and retrieved_keys[0] in expected_set)
+            if answerable
+            else not retrieved_keys
+        )
+        expected_citations = item["expected_citations"]
+        retrieved_citations = {Path(document).stem for _, document in retrieved_keys}
+        citation_recall = (
+            sum(citation in retrieved_citations for citation in expected_citations)
+            / len(expected_citations)
+            if expected_citations
+            else None
+        )
+        results.append(
+            {
+                "question_id": item["question_id"],
+                "question": question,
+                "answerable": answerable,
+                "expected_answer": item["expected_answer"],
+                "relevant_documents": [
+                    {"dataset": dataset, "document": document}
+                    for dataset, document in expected
+                ],
+                "expected_citations": expected_citations,
+                "retrieved_documents": retrieved,
+                "retrieved_citations": sorted(retrieved_citations),
+                "top1_correct": top1_correct,
+                "precision_at_3": (
+                    round(recalled / len(retrieved_keys), 3) if retrieved_keys else 0.0
+                ),
+                "recall_at_3": (
+                    round(recalled / len(expected_set), 3) if answerable else None
+                ),
+                "reciprocal_rank": (
+                    round(1 / first_relevant_rank, 3)
+                    if answerable and first_relevant_rank
+                    else (0.0 if answerable else None)
+                ),
+                "expected_citation_retrieval_recall": (
+                    round(citation_recall, 3) if citation_recall is not None else None
+                ),
+                "difficulty": item["difficulty"],
+                "category": item["category"],
+                "test_type": item["test_type"],
+                "latency_ms": round(query_latencies_ms[-1], 3),
+                "mode": found["mode"],
+                "note": found["note"],
+            }
+        )
+
+    count = len(results)
+    answerable_results = [item for item in results if item["answerable"]]
+    unanswerable_results = [item for item in results if not item["answerable"]]
+    citation_results = [
+        item
+        for item in results
+        if item["expected_citation_retrieval_recall"] is not None
+    ]
+    average_query_ms = sum(query_latencies_ms) / count
+    category_metrics: dict[str, dict[str, Any]] = {}
+    for category in sorted({item["category"] for item in results}):
+        group = [item for item in results if item["category"] == category]
+        group_answerable = [item for item in group if item["answerable"]]
+        category_metrics[category] = {
+            "questions": len(group),
+            "top1_accuracy": round(
+                sum(item["top1_correct"] for item in group) / len(group), 3
+            ),
+            "precision_at_3": (
+                round(
+                    sum(item["precision_at_3"] for item in group_answerable)
+                    / len(group_answerable),
+                    3,
+                )
+                if group_answerable
+                else None
+            ),
+            "recall_at_3": (
+                round(
+                    sum(item["recall_at_3"] or 0 for item in group_answerable)
+                    / len(group_answerable),
+                    3,
+                )
+                if group_answerable
+                else None
+            ),
+            "mean_reciprocal_rank": (
+                round(
+                    sum(item["reciprocal_rank"] or 0 for item in group_answerable)
+                    / len(group_answerable),
+                    3,
+                )
+                if group_answerable
+                else None
+            ),
+        }
+    return {
+        "fixtures": count,
+        "top1_accuracy": round(sum(item["top1_correct"] for item in results) / count, 3),
+        "answerable_top1_accuracy": (
+            round(
+                sum(item["top1_correct"] for item in answerable_results)
+                / len(answerable_results),
+                3,
+            )
+            if answerable_results
+            else None
+        ),
+        "precision_at_3": (
+            round(
+                sum(item["precision_at_3"] for item in answerable_results)
+                / len(answerable_results),
+                3,
+            )
+            if answerable_results
+            else None
+        ),
+        "recall_at_3": (
+            round(
+                sum(item["recall_at_3"] or 0 for item in answerable_results)
+                / len(answerable_results),
+                3,
+            )
+            if answerable_results
+            else None
+        ),
+        "mean_reciprocal_rank": (
+            round(
+                sum(item["reciprocal_rank"] or 0 for item in answerable_results)
+                / len(answerable_results),
+                3,
+            )
+            if answerable_results
+            else None
+        ),
+        "answerable_question_count": len(answerable_results),
+        "unanswerable_question_count": len(unanswerable_results),
+        "unanswerable_detection_accuracy": (
+            round(
+                sum(item["top1_correct"] for item in unanswerable_results)
+                / len(unanswerable_results),
+                3,
+            )
+            if unanswerable_results
+            else None
+        ),
+        "unanswerable_false_positive_rate": (
+            round(
+                sum(bool(item["retrieved_documents"]) for item in unanswerable_results)
+                / len(unanswerable_results),
+                3,
+            )
+            if unanswerable_results
+            else None
+        ),
+        "expected_citation_retrieval_recall": (
+            round(
+                sum(item["expected_citation_retrieval_recall"] or 0 for item in citation_results)
+                / len(citation_results),
+                3,
+            )
+            if citation_results
+            else None
+        ),
+        "by_category": category_metrics,
+        "citation_accuracy": {
+            "status": "not_measured",
+            "reason": "Retrieval was evaluated without generating model answers or citations.",
+        },
+        "unsupported_answer_frequency": {
+            "status": "not_measured",
+            "reason": "Retrieval was evaluated without generating model answers.",
+        },
+        "mode": "hybrid" if embed is not None else "keyword",
+        "data_scope": (
+            "Operator-selected local Fusion knowledge-base datasets; search restricted "
+            "to this reviewed corpus. Documents and question manifest are not downloaded "
+            "or persisted by the evaluation."
+        ),
+        "corpus": {
+            "metadata": corpus_metadata or {},
+            "document_count": len(documents),
+            "datasets": [
+                {
+                    "name": item["name"],
+                    "document_count": item["documents"],
+                    "licence": item["licence"],
+                    "licence_url": item["licence_url"],
+                    "licence_reviewed": item["licence_reviewed"],
+                    "licence_reviewed_at": item["licence_reviewed_at"],
+                    "source_url": item["source_url"],
+                    "provenance_note": item["provenance_note"],
+                    "provenance_status": "operator-reviewed",
+                }
+                for item in selected
+            ],
+        },
+        "benchmark": {
+            "provider": embed_model,
+            "embedding_status": "measured" if embed is not None else "not_configured",
+            "embedding_index_ms": (
+                round(embedding_index_ms, 3) if embedding_index_ms is not None else None
+            ),
+            "retrieval_query_latency_ms": [round(value, 3) for value in query_latencies_ms],
+            "retrieval_average_ms": round(average_query_ms, 3),
+            "retrieval_max_ms": round(max(query_latencies_ms), 3),
+        },
+        "results": results,
+    }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import sqlite3
 import threading
 import zipfile
@@ -18,7 +19,12 @@ from fastapi.testclient import TestClient
 from decepticon_fusion import DecepticonFusionControlPlane, create_dashboard_app
 from decepticon_fusion.backup import create_workspace_backup
 from decepticon_fusion.capability_catalog import capability_catalogue
-from decepticon_fusion.knowledge import KnowledgeError, KnowledgeStore, evaluate_retrieval
+from decepticon_fusion.knowledge import (
+    KnowledgeError,
+    KnowledgeStore,
+    evaluate_local_corpus_retrieval,
+    evaluate_retrieval,
+)
 from decepticon_fusion.model_routing import ProviderProfile
 from decepticon_fusion.reporting import build_pdf_report
 from decepticon_fusion.research_tools import MAX_ARTIFACT_BYTES, inspect_artifact, safe_archive_path
@@ -269,6 +275,152 @@ def test_retrieval_evaluation_uses_only_synthetic_temporary_documents(tmp_path: 
         )
     finally:
         cp.close()
+
+
+def test_local_corpus_retrieval_scores_only_reviewed_selected_sources(tmp_path: Path) -> None:
+    cp = DecepticonFusionControlPlane(tmp_path / "workspace")
+    try:
+        source_metadata = {
+            "licence": "CC BY 4.0",
+            "source_url": "https://security.example.test/guides",
+            "licence_url": "https://security.example.test/licence",
+            "provenance_note": "Operator supplied sanitized publisher guidance; source checked.",
+            "licence_reviewed": True,
+        }
+        cp.knowledge.import_document(
+            "operator-reviewed-guides",
+            "account-protection.md",
+            "Defend accounts against credential stuffing with multi-factor authentication "
+            "and sign-in rate limits.",
+            **source_metadata,
+        )
+        cp.knowledge.import_document(
+            "operator-reviewed-guides",
+            "query-safety.md",
+            "Use parameterized SQL queries and prepared statements to prevent injection.",
+            **source_metadata,
+        )
+        cp.knowledge.import_document(
+            "unreviewed-dataset",
+            "unreviewed.md",
+            "Credential stuffing controls include multi-factor authentication and sign-in rate limits.",
+            licence="unverified",
+        )
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+
+        response = client.post(
+            "/api/knowledge/evaluate-retrieval/local",
+            json={
+                "dataset_names": ["operator-reviewed-guides"],
+                "questions": [
+                    {
+                        "question": "How can operators reduce credential stuffing?",
+                        "relevant_documents": [
+                            {
+                                "dataset": "operator-reviewed-guides",
+                                "document": "account-protection.md",
+                            }
+                        ],
+                    },
+                    {
+                        "question": "What is the safe pattern for SQL queries?",
+                        "relevant_documents": [
+                            {
+                                "dataset": "operator-reviewed-guides",
+                                "document": "query-safety.md",
+                            }
+                        ],
+                    },
+                ],
+            },
+        )
+
+        assert response.status_code == 200
+        report = response.json()
+        assert report["top1_accuracy"] == 1.0
+        assert report["recall_at_3"] == 1.0
+        assert len(report["benchmark"]["retrieval_query_latency_ms"]) == 2
+        assert report["benchmark"]["retrieval_average_ms"] >= 0
+        assert report["corpus"]["document_count"] == 2
+        assert [item["name"] for item in report["corpus"]["datasets"]] == [
+            "operator-reviewed-guides"
+        ]
+        assert report["corpus"]["datasets"][0]["licence_reviewed"] is True
+        assert report["corpus"]["datasets"][0]["provenance_status"] == "operator-reviewed"
+        assert "not downloaded or persisted" in report["data_scope"]
+        assert all(
+            hit["dataset"] == "operator-reviewed-guides"
+            for result in report["results"]
+            for hit in result["retrieved_documents"]
+        )
+        assert all("text" not in item for item in report["results"])
+
+        unreviewed = client.post(
+            "/api/knowledge/evaluate-retrieval/local",
+            json={
+                "dataset_names": ["unreviewed-dataset"],
+                "questions": [
+                    {
+                        "question": "How can operators reduce credential stuffing?",
+                        "relevant_documents": [
+                            {"dataset": "unreviewed-dataset", "document": "unreviewed.md"}
+                        ],
+                    }
+                ],
+            },
+        )
+        assert unreviewed.status_code == 400
+        assert "not operator-reviewed" in unreviewed.json()["detail"]
+    finally:
+        cp.close()
+
+
+def test_versioned_synthetic_defensive_corpus_has_a_local_retrieval_report() -> None:
+    fixture_dir = Path(__file__).parents[1] / "fixtures" / "defensive_retrieval_v1"
+    manifest = json.loads((fixture_dir / "evaluation.json").read_text(encoding="utf-8"))
+    corpus_metadata = manifest["corpus_metadata"]
+    store = KnowledgeStore(":memory:")
+    try:
+        for document in sorted((fixture_dir / "documents").glob("REF-*.md")):
+            store.import_document(
+                manifest["dataset_names"][0],
+                document.name,
+                document.read_text(encoding="utf-8"),
+                licence="Apache-2.0",
+                source_url=corpus_metadata["source_url"],
+                licence_url=corpus_metadata["licence_url"],
+                provenance_note=corpus_metadata["provenance"],
+                licence_reviewed=True,
+            )
+        report = evaluate_local_corpus_retrieval(
+            store,
+            dataset_names=manifest["dataset_names"],
+            questions=manifest["questions"],
+            corpus_metadata=corpus_metadata,
+        )
+
+        assert report["fixtures"] == 150
+        assert report["corpus"]["document_count"] == 50
+        assert report["corpus"]["metadata"]["version"] == "1.0.0"
+        assert report["corpus"]["metadata"]["licence"].startswith("Apache-2.0")
+        assert report["corpus"]["datasets"][0]["provenance_status"] == "operator-reviewed"
+        assert 0 <= report["top1_accuracy"] <= 1
+        assert 0 <= report["precision_at_3"] <= 1
+        assert 0 <= report["recall_at_3"] <= 1
+        assert 0 <= report["mean_reciprocal_rank"] <= 1
+        assert len(report["benchmark"]["retrieval_query_latency_ms"]) == 150
+        assert report["benchmark"]["retrieval_average_ms"] >= 0
+        assert report["unanswerable_question_count"] == 20
+        assert report["unanswerable_detection_accuracy"] is not None
+        assert report["expected_citation_retrieval_recall"] is not None
+        assert report["citation_accuracy"]["status"] == "not_measured"
+        assert report["unsupported_answer_frequency"]["status"] == "not_measured"
+        assert report["by_category"]["Windows security"]["questions"] >= 10
+        assert any(item["test_type"] == "conflicting_references" for item in report["results"])
+        assert any(item["test_type"] == "instruction_resistance" for item in report["results"])
+        assert all(item["latency_ms"] >= 0 for item in report["results"])
+    finally:
+        store.close()
 
 
 def test_capability_and_artifact_controls_are_connected_to_dashboard(tmp_path: Path) -> None:

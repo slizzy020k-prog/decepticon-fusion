@@ -84,6 +84,15 @@ async function setValue(selector, value) {
   if (!updated) throw new Error(`Could not set control ${selector}`);
 }
 
+async function setChecked(selector, checked) {
+  const updated = await evaluate(
+    `(() => { const node = document.querySelector(${JSON.stringify(selector)}); ` +
+      `if (!node) return false; node.checked = ${JSON.stringify(checked)}; ` +
+      `node.dispatchEvent(new Event('change', {bubbles:true})); return true; })()`,
+  );
+  if (!updated) throw new Error(`Could not set checkbox ${selector}`);
+}
+
 async function setFile(selector, name, content) {
   const updated = await evaluate(
     `(() => { const input = document.querySelector(${JSON.stringify(selector)}); ` +
@@ -279,6 +288,40 @@ if (mode === "setup") {
   await waitFor(
     "document.querySelector('#kb-analysis').textContent.includes('\"top1_accuracy\": 1')",
     "synthetic keyword retrieval evaluation",
+  );
+
+  await setValue("#kb-dataset", "browser-reviewed-guides");
+  await setValue("#kb-licence", "synthetic browser fixture licence");
+  await setValue("#kb-source", "https://publisher.example.test/security-guide");
+  await setValue("#kb-licence-url", "https://publisher.example.test/licence");
+  await setValue("#kb-provenance-note", "Synthetic browser fixture; no external text.");
+  await setChecked("#kb-licence-reviewed", true);
+  await setFile(
+    "#kb-file",
+    "account-protection.md",
+    "Multi-factor authentication and sign-in rate limits help prevent credential stuffing.",
+  );
+  await click("#kb-import");
+  await waitFor(
+    "document.querySelector('#kb-import-result').textContent.includes('\"licence_reviewed\": true')",
+    "operator-reviewed local reference import",
+  );
+  const localQuestions = JSON.stringify({
+    dataset_names: ["browser-reviewed-guides"],
+    questions: [{
+      question: "What reduces credential stuffing?",
+      relevant_documents: [{
+        dataset: "browser-reviewed-guides",
+        document: "account-protection.md",
+      }],
+    }],
+  });
+  await setFile("#kb-retrieval-manifest", "questions.json", localQuestions);
+  await click("#kb-evaluate-local-retrieval");
+  await waitFor(
+    "document.querySelector('#kb-analysis').textContent.includes('\"top1_accuracy\": 1') && " +
+      "document.querySelector('#kb-analysis').textContent.includes('\"provenance_status\": \"operator-reviewed\"')",
+    "scoped local retrieval evaluation report",
   );
 
   await click('.nav-btn[data-page="agents"]');

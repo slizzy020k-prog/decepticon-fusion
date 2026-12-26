@@ -1,0 +1,4 @@
+This original synthetic evaluation fixture is provided under the Apache License,
+Version 2.0 (Apache-2.0), consistent with the repository root LICENSE file.
+The root LICENSE contains the full terms. No third-party reference text or
+dataset is included in this fixture.
