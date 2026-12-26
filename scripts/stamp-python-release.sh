@@ -7,9 +7,11 @@ version=${tag#v}
 sed -i 's/^version = "[^"]*"/version = "'"$version"'"/' \
     pyproject.toml \
     packages/decepticon-core/pyproject.toml \
+    packages/decepticon-fusion/pyproject.toml \
     packages/decepticon/pyproject.toml \
     packages/decepticon-sdk/pyproject.toml
 sed -i 's/"decepticon-core"/"decepticon-core=='"$version"'"/' \
+    packages/decepticon-fusion/pyproject.toml \
     packages/decepticon/pyproject.toml \
     packages/decepticon-sdk/pyproject.toml
 sed -i 's/"decepticon"/"decepticon=='"$version"'"/' \

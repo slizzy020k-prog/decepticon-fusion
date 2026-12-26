@@ -5,7 +5,10 @@ description: >
   _agent/skills methodology: test-driven development, systematic debugging,
   plan authoring/execution, parallel subtask delegation, git worktree isolation,
   code review, and verification before completion.
-subdomain: engineering
+metadata:
+  subdomain: orchestration
+  when_to_use: "tdd, systematic debugging, verification before completion, git worktrees"
+  upstream_ref: "ShadowClaw _agent/skills methodology"
 triggers:
   - tdd
   - systematic-debugging

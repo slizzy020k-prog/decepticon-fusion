@@ -56,6 +56,9 @@ Until A5, the default product path stays Python/LangGraph. Quantum
 Compose, Quantum local CLI, and the desktop `work_server` are preview
 paths.
 
+`decepticon fusion` runs the local-first Fusion control plane
+(`packages/decepticon-fusion`), also installed as `decepticon-fusion`.
+
 ## Default call path today
 
 ```text
