@@ -75,12 +75,17 @@ try {
         throw 'Could not identify a safe Fusion package version from pyproject.toml.'
     }
     $packageVersion = $versionMatch.Groups[1].Value
-    $tag = (& git -C $repository describe --tags --exact-match HEAD 2>$null)
+    $tags = @(& git -C $repository tag --points-at HEAD 2>$null)
     if ($LASTEXITCODE -ne 0) {
-        $tag = ''
-    } elseif ($tag.Trim() -notin @($packageVersion, "v$packageVersion")) {
-        throw "Source tag '$($tag.Trim())' does not match Fusion package version $packageVersion."
+        throw 'Could not read tags for the package source commit.'
     }
+    $matchingTag = $tags |
+        Where-Object { $_.Trim() -in @($packageVersion, "v$packageVersion") } |
+        Select-Object -First 1
+    if ($tags.Count -gt 0 -and -not $matchingTag) {
+        throw "Source commit tag does not match Fusion package version $packageVersion."
+    }
+    $tag = if ($matchingTag) { $matchingTag.Trim() } else { '' }
     @(
         "package_version=$packageVersion"
         "source_commit=$revision"

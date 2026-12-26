@@ -120,7 +120,7 @@ jobs:
           }
           $checksums = Join-Path $env:RUNNER_TEMP 'fusion-windows-package\SHA256SUMS.txt'
           $root = (Resolve-Path -LiteralPath $package).Path
-          Get-ChildItem -LiteralPath $root -File -Recurse |
+          Get-ChildItem -LiteralPath $root -File -Recurse -Force |
             Sort-Object FullName |
             ForEach-Object {
               $relative = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
@@ -157,7 +157,7 @@ jobs:
             Remove-Item -LiteralPath $zip -Force
           }
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          Copy-Item -LiteralPath $package -Destination (Join-Path $stage 'DecepticonFusion') -Recurse
+          Copy-Item -LiteralPath $package -Destination (Join-Path $stage 'DecepticonFusion') -Recurse -Force
           Copy-Item -LiteralPath $checksums -Destination $stage
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [IO.Compression.ZipFile]::CreateFromDirectory(
