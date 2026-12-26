@@ -297,6 +297,7 @@ jobs:
           checksums="$unpack/SHA256SUMS.txt"
           test -f "$package/DecepticonFusion.exe"
           test -f "$package/INSTALL.txt"
+          test -f "$package/RELEASE_NOTES.txt"
           test -f "$package/THIRD_PARTY_NOTICES.txt"
           test -f "$build_info"
           test -f "$checksums"
@@ -314,8 +315,20 @@ jobs:
             exit 1
           fi
 
+          release_notes="$RUNNER_TEMP/fusion-release-notes.md"
+          cat "$package/RELEASE_NOTES.txt" > "$release_notes"
+          {
+            echo
+            echo "### Verified build"
+            echo
+            echo "- Windows test groups: 6/6 passed."
+            echo "- Windows package setup, backup/restore, launch, and checksums: passed."
+            echo "- Source commit: https://github.com/$GITHUB_REPOSITORY/commit/$source_commit"
+            echo "- Workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } >> "$release_notes"
+
           gh release create "$RELEASE_TAG" "$archive" "$archive.sha256" "$checksums" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Decepticon Fusion $RELEASE_TAG" \
-            --notes-file "$package/INSTALL.txt"
+            --notes-file "$release_notes"

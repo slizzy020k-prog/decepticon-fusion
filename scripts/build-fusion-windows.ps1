@@ -56,6 +56,10 @@ try {
         @{
             Source = Join-Path $repository 'docs\operations\windows-portable-package.txt'
             Destination = 'INSTALL.txt'
+        },
+        @{
+            Source = Join-Path $repository 'docs\operations\fusion-windows-v0.1.0-release-notes.md'
+            Destination = 'RELEASE_NOTES.txt'
         }
     )
     foreach ($item in $contents) {

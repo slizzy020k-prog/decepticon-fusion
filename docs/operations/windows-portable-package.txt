@@ -5,8 +5,8 @@ Install
 1. Extract the ZIP to a user-writable folder. Do not run the executable from
    inside the compressed ZIP.
 2. Keep the extracted DecepticonFusion folder and its sibling SHA256SUMS.txt
-   together. The folder contains INSTALL.txt, THIRD_PARTY_NOTICES.txt and
-   BUILD-INFO.txt.
+    together. The folder contains INSTALL.txt, RELEASE_NOTES.txt,
+    THIRD_PARTY_NOTICES.txt and BUILD-INFO.txt.
 3. Verify the ZIP against its .sha256 sidecar before extraction, then verify the
    files against SHA256SUMS.txt before first launch.
 4. Run DecepticonFusion.exe from the extracted folder. It serves the dashboard
