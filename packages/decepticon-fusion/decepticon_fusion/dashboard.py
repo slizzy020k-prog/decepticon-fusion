@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import queue
 import secrets
+import threading
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -25,6 +28,8 @@ from decepticon_fusion.privacy import (
     is_local_destination,
     normalize_http_origin,
 )
+
+INFERENCE_STREAM_HEARTBEAT_SECONDS = 0.5
 
 
 class CreateEngagementRequest(BaseModel):
@@ -1083,6 +1088,7 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
 
     @app.post("/api/models/infer/stream")
     def infer_stream(req: InferenceStreamRequest) -> StreamingResponse:
+        """Stream tokens and check for a disconnected dashboard every 0.5 seconds."""
         request_id = str(req.request_id)
         try:
             events = cp.model_router.stream_infer(
@@ -1103,9 +1109,51 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        def event_stream() -> Any:
-            for event in events:
-                yield f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
+        async def event_stream() -> Any:
+            stream_queue: queue.Queue[object] = queue.Queue(maxsize=1)
+            stopped = threading.Event()
+            finished = object()
+
+            def enqueue(item: object) -> bool:
+                while not stopped.is_set():
+                    try:
+                        stream_queue.put(item, timeout=0.1)
+                        return True
+                    except queue.Full:
+                        continue
+                return False
+
+            def produce_events() -> None:
+                try:
+                    for event in events:
+                        if not enqueue(event):
+                            return
+                except Exception:
+                    enqueue({"type": "error", "message": "provider stream failed"})
+                finally:
+                    enqueue(finished)
+
+            producer = threading.Thread(target=produce_events, daemon=True)
+            producer.start()
+            try:
+                while True:
+                    try:
+                        item = await asyncio.to_thread(
+                            stream_queue.get,
+                            True,
+                            INFERENCE_STREAM_HEARTBEAT_SECONDS,
+                        )
+                    except queue.Empty:
+                        # A bounded heartbeat makes disconnects observable even
+                        # when the provider has not emitted its next token.
+                        yield ": keep-alive\n\n"
+                        continue
+                    if item is finished:
+                        return
+                    yield f"data: {json.dumps(item, separators=(',', ':'))}\n\n"
+            finally:
+                stopped.set()
+                cp.model_router.cancel_inference(request_id)
 
         return StreamingResponse(
             event_stream(),

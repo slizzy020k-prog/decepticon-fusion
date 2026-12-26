@@ -7,6 +7,7 @@ under strict PrivacyMode and EgressPolicyEngine enforcement.
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -18,7 +19,13 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+from urllib.request import (
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    build_opener,
+)
 
 from pydantic import BaseModel, Field
 
@@ -37,6 +44,7 @@ LOCAL_PROVIDER_KINDS = frozenset(
     {"ollama", "local_ollama", "lm_studio", "llama_cpp", "openai_compatible", "self_hosted"}
 )
 CLOUD_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "openrouter", "deepseek", "hosted"})
+STREAM_CONNECT_TIMEOUT_SECONDS = 5.0
 
 
 class ModelDescriptor(BaseModel):
@@ -127,12 +135,21 @@ class _ActiveInference:
     response: Any | None = None
     started: bool = False
     finished: bool = False
+    content: str = ""
+    estimated_prompt_tokens: int = 0
+    reported_prompt_tokens: int | None = None
+    reported_completion_tokens: int | None = None
+    started_at: float = 0.0
+    usage_recorded: bool = False
+    record_partial_usage: Callable[[], None] | None = None
 
 
 def _interrupt_http_response(response: Any) -> None:
     """Interrupt a blocked urllib read before closing the response wrapper."""
-    raw = getattr(getattr(response, "fp", None), "raw", None)
-    sock = getattr(raw, "_sock", None)
+    sock = getattr(response, "sock", None)
+    if sock is None:
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        sock = getattr(raw, "_sock", None)
     if sock is not None:
         try:
             sock.shutdown(socket.SHUT_RDWR)
@@ -142,6 +159,74 @@ def _interrupt_http_response(response: Any) -> None:
         response.close()
     except (OSError, ValueError):
         pass
+
+
+class _InterruptibleHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host: str, *, on_connect: Callable[[Any], None], **kwargs: Any) -> None:
+        self._on_connect = on_connect
+        super().__init__(host, **kwargs)
+
+    def connect(self) -> None:
+        configured_timeout = self.timeout
+        self.timeout = min(configured_timeout, STREAM_CONNECT_TIMEOUT_SECONDS)
+        try:
+            super().connect()
+        finally:
+            self.timeout = configured_timeout
+            if self.sock is not None:
+                self.sock.settimeout(configured_timeout)
+        self._on_connect(self)
+
+
+class _InterruptibleHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, *, on_connect: Callable[[Any], None], **kwargs: Any) -> None:
+        self._on_connect = on_connect
+        super().__init__(host, **kwargs)
+
+    def connect(self) -> None:
+        configured_timeout = self.timeout
+        self.timeout = min(configured_timeout, STREAM_CONNECT_TIMEOUT_SECONDS)
+        try:
+            super().connect()
+        finally:
+            self.timeout = configured_timeout
+            if self.sock is not None:
+                self.sock.settimeout(configured_timeout)
+        self._on_connect(self)
+
+
+class _InterruptibleHTTPHandler(HTTPHandler):
+    def __init__(self, on_connect: Callable[[Any], None]) -> None:
+        super().__init__()
+        self._on_connect = on_connect
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            lambda host, **kwargs: _InterruptibleHTTPConnection(
+                host,
+                on_connect=self._on_connect,
+                **kwargs,
+            ),
+            req,
+        )
+
+
+class _InterruptibleHTTPSHandler(HTTPSHandler):
+    def __init__(self, on_connect: Callable[[Any], None]) -> None:
+        super().__init__()
+        self._on_connect = on_connect
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            lambda host, **kwargs: _InterruptibleHTTPSConnection(
+                host,
+                on_connect=self._on_connect,
+                **kwargs,
+            ),
+            req,
+            context=self._context,
+            check_hostname=self._check_hostname,
+        )
 
 
 class InferenceResult(BaseModel):
@@ -585,7 +670,13 @@ class FusionModelRouter:
         max_tokens: int = 1024,
         require_json: bool = False,
     ) -> Iterator[dict[str, Any]]:
-        """Start a provider stream and yield text events without executing output."""
+        """Stream provider text; connect waits cap at 5s and reads use provider timeout.
+
+        Cancellation shuts down the active socket immediately. If cancellation
+        arrives before a socket exists, connection setup is bounded by five
+        seconds; once connected, provider reads use the configured timeout
+        (maximum 300 seconds) unless cancellation shuts them down first.
+        """
         profile = self._profiles.get(profile_name)
         if profile is None or not profile.enabled:
             raise ValueError(f"provider {profile_name!r} is unavailable or disabled")
@@ -618,24 +709,36 @@ class FusionModelRouter:
             self._active_inference[request_id] = state
 
         def generate() -> Iterator[dict[str, Any]]:
-            content = ""
-            prompt_tokens = max(1, len(safe_prompt) // 4)
-            reported_prompt_tokens: int | None = None
-            reported_completion_tokens: int | None = None
-            usage_recorded = False
+            state.estimated_prompt_tokens = max(1, len(safe_prompt) // 4)
             response: Any | None = None
             started_at = time.perf_counter()
+            state.started_at = started_at
 
             def record_partial_usage() -> None:
-                nonlocal usage_recorded
-                if not usage_recorded and content:
-                    self.record_usage(
-                        profile_name,
-                        prompt_tokens=reported_prompt_tokens or prompt_tokens,
-                        completion_tokens=reported_completion_tokens or max(1, len(content) // 4),
-                        latency_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
+                with self._state_lock:
+                    if state.usage_recorded or not state.content:
+                        return
+                    state.usage_recorded = True
+                    prompt_count = state.reported_prompt_tokens or state.estimated_prompt_tokens
+                    completion_count = state.reported_completion_tokens or max(
+                        1, len(state.content) // 4
                     )
-                    usage_recorded = True
+                    latency = round((time.perf_counter() - state.started_at) * 1000.0, 2)
+                self.record_usage(
+                    profile_name,
+                    prompt_tokens=prompt_count,
+                    completion_tokens=completion_count,
+                    latency_ms=latency,
+                )
+
+            state.record_partial_usage = record_partial_usage
+
+            def register_connection(connection: Any) -> None:
+                with self._state_lock:
+                    state.response = connection
+                    close_immediately = state.cancelled.is_set()
+                if close_immediately:
+                    _interrupt_http_response(connection)
 
             try:
                 with self._state_lock:
@@ -678,13 +781,18 @@ class FusionModelRouter:
                 for key, value in headers.items():
                     request.add_header(key, value)
                 proxy_handler = ProxyHandler({}) if is_local_destination(url) else ProxyHandler()
-                opener = build_opener(proxy_handler, _SameOriginRedirectHandler())
+                opener = build_opener(
+                    proxy_handler,
+                    _InterruptibleHTTPHandler(register_connection),
+                    _InterruptibleHTTPSHandler(register_connection),
+                    _SameOriginRedirectHandler(),
+                )
                 response = opener.open(request, timeout=profile.timeout_seconds)
                 with self._state_lock:
                     state.response = response
                     close_immediately = state.cancelled.is_set()
                 if close_immediately:
-                    response.close()
+                    _interrupt_http_response(response)
 
                 for raw_line in response:
                     if state.cancelled.is_set():
@@ -694,10 +802,11 @@ class FusionModelRouter:
                         continue
                     if is_ollama:
                         item = json.loads(line)
-                        if item.get("prompt_eval_count") is not None:
-                            reported_prompt_tokens = int(item["prompt_eval_count"])
-                        if item.get("eval_count") is not None:
-                            reported_completion_tokens = int(item["eval_count"])
+                        with self._state_lock:
+                            if item.get("prompt_eval_count") is not None:
+                                state.reported_prompt_tokens = int(item["prompt_eval_count"])
+                            if item.get("eval_count") is not None:
+                                state.reported_completion_tokens = int(item["eval_count"])
                         token = str(item.get("response", ""))
                         done = bool(item.get("done", False))
                     else:
@@ -708,31 +817,42 @@ class FusionModelRouter:
                             break
                         item = json.loads(data)
                         usage = item.get("usage") or {}
-                        if usage.get("prompt_tokens") is not None:
-                            reported_prompt_tokens = int(usage["prompt_tokens"])
-                        if usage.get("completion_tokens") is not None:
-                            reported_completion_tokens = int(usage["completion_tokens"])
+                        with self._state_lock:
+                            if usage.get("prompt_tokens") is not None:
+                                state.reported_prompt_tokens = int(usage["prompt_tokens"])
+                            if usage.get("completion_tokens") is not None:
+                                state.reported_completion_tokens = int(usage["completion_tokens"])
                         choices = item.get("choices") or []
                         delta = choices[0].get("delta", {}) if choices else {}
                         token = str(delta.get("content", "") or "")
                         done = False
                     if token:
-                        content += token
+                        with self._state_lock:
+                            state.content += token
                         yield {"type": "token", "content": token}
                     if done:
                         break
 
-                if state.cancelled.is_set():
+                with self._state_lock:
+                    cancelled = state.cancelled.is_set()
+                    content = state.content
+                    final_prompt_tokens = (
+                        state.reported_prompt_tokens or state.estimated_prompt_tokens
+                    )
+                    final_completion_tokens = (
+                        state.reported_completion_tokens
+                        if state.reported_completion_tokens is not None
+                        else max(1, len(content) // 4)
+                        if content
+                        else 0
+                    )
+                    already_recorded = state.usage_recorded
+
+                if cancelled:
                     record_partial_usage()
                     yield {"type": "cancelled", "content": content}
                     return
 
-                final_prompt_tokens = reported_prompt_tokens or prompt_tokens
-                final_completion_tokens = (
-                    reported_completion_tokens
-                    if reported_completion_tokens is not None
-                    else max(1, len(content) // 4) if content else 0
-                )
                 structured_valid: bool | None = None
                 if require_json:
                     try:
@@ -741,13 +861,19 @@ class FusionModelRouter:
                     except json.JSONDecodeError:
                         structured_valid = False
                 latency_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
-                self.record_usage(
-                    profile_name,
-                    prompt_tokens=final_prompt_tokens,
-                    completion_tokens=final_completion_tokens,
-                    latency_ms=latency_ms,
-                )
-                usage_recorded = True
+                if not already_recorded:
+                    with self._state_lock:
+                        if state.usage_recorded:
+                            already_recorded = True
+                        else:
+                            state.usage_recorded = True
+                    if not already_recorded:
+                        self.record_usage(
+                            profile_name,
+                            prompt_tokens=final_prompt_tokens,
+                            completion_tokens=final_completion_tokens,
+                            latency_ms=latency_ms,
+                        )
                 result = InferenceResult(
                     provider_name=profile_name,
                     model_id=model_id,
@@ -762,7 +888,7 @@ class FusionModelRouter:
             except Exception as exc:
                 if state.cancelled.is_set():
                     record_partial_usage()
-                    yield {"type": "cancelled", "content": content}
+                    yield {"type": "cancelled", "content": state.content}
                 else:
                     record_partial_usage()
                     yield {
@@ -787,21 +913,25 @@ class FusionModelRouter:
         return generate()
 
     def cancel_inference(self, request_id: str) -> bool:
-        """Cancel an active streamed inference and close its provider connection."""
+        """Cancel an active stream, persist partial usage, and free its slot.
+
+        Active sockets are shut down synchronously. If connection setup has not
+        produced a socket yet, its connection attempt has a five-second limit.
+        """
         with self._state_lock:
             state = self._active_inference.get(request_id)
             if state is None or state.finished:
                 return False
             state.cancelled.set()
             response = state.response
-            release_now = not state.started
-            if release_now:
-                state.finished = True
-                self._active_inference.pop(request_id, None)
+            state.finished = True
+            self._active_inference.pop(request_id, None)
+            record_partial_usage = state.record_partial_usage
         if response is not None:
             _interrupt_http_response(response)
-        if release_now:
-            self.release_slot(state.profile_name)
+        if record_partial_usage is not None:
+            record_partial_usage()
+        self.release_slot(state.profile_name)
         return True
 
     def acquire_slot(self, profile_name: str) -> bool:

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
+import socket
 import sqlite3
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -449,6 +452,190 @@ def test_local_loopback_ollama_and_openai_provider(tmp_path: Path) -> None:
         assert usage.total_requests == 4
         assert usage.prompt_tokens == 39
         assert usage.completion_tokens == 22
+    finally:
+        reopened.close()
+
+
+def test_stream_disconnect_and_pending_response_cancel_release_provider(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first_token_sent = threading.Event()
+    pending_request_received = threading.Event()
+    disconnected_provider_stream = threading.Event()
+    cancelled_pending_request = threading.Event()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            prompt = payload.get("prompt", "")
+
+            if prompt == "disconnect fixture prompt":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.end_headers()
+                self.wfile.write(b'{"response":"partial","done":false}\n')
+                self.wfile.flush()
+                first_token_sent.set()
+                self._wait_for_peer_close(disconnected_provider_stream)
+                return
+
+            if prompt == "waiting for headers fixture":
+                pending_request_received.set()
+                self._wait_for_peer_close(cancelled_pending_request)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def _wait_for_peer_close(self, observed: threading.Event) -> None:
+            deadline = time.monotonic() + 4
+            self.connection.settimeout(0.1)
+            while time.monotonic() < deadline:
+                try:
+                    if not self.connection.recv(1):
+                        observed.set()
+                        return
+                except TimeoutError:
+                    continue
+                except OSError:
+                    observed.set()
+                    return
+
+    provider_server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    provider_thread = threading.Thread(target=provider_server.serve_forever, daemon=True)
+    provider_thread.start()
+
+    workspace = tmp_path / "stream-disconnect-workspace"
+    cp = DecepticonFusionControlPlane(workspace)
+    router = cp.model_router
+    router.register_profile(
+        ProviderProfile(
+            name="loopback_stream",
+            kind="ollama",
+            base_url=f"http://127.0.0.1:{provider_server.server_address[1]}",
+            timeout_seconds=20,
+        )
+    )
+    dashboard = create_dashboard_app(cp)
+
+    import uvicorn
+
+    dashboard_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    dashboard_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    dashboard_socket.bind(("127.0.0.1", 0))
+    dashboard_socket.listen(128)
+    dashboard_port = dashboard_socket.getsockname()[1]
+    api_server = uvicorn.Server(
+        uvicorn.Config(dashboard, log_level="critical", access_log=False, lifespan="off")
+    )
+    api_thread = threading.Thread(
+        target=api_server.run,
+        kwargs={"sockets": [dashboard_socket]},
+        daemon=True,
+    )
+
+    def open_stream(request_id: str, prompt: str) -> tuple[http.client.HTTPConnection, Any]:
+        connection = http.client.HTTPConnection("127.0.0.1", dashboard_port, timeout=5)
+        connection.request(
+            "POST",
+            "/api/models/infer/stream",
+            body=json.dumps(
+                {
+                    "request_id": request_id,
+                    "provider_name": "loopback_stream",
+                    "model_id": "fixture-model",
+                    "prompt": prompt,
+                }
+            ),
+            headers={"Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        assert response.status == 200
+        return connection, response
+
+    def cancel_stream(request_id: str) -> dict[str, Any]:
+        connection = http.client.HTTPConnection("127.0.0.1", dashboard_port, timeout=5)
+        connection.request(
+            "POST",
+            "/api/models/infer/cancel",
+            body=json.dumps({"request_id": request_id}),
+            headers={"Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        try:
+            assert response.status == 200
+            return json.loads(response.read())
+        finally:
+            connection.close()
+
+    try:
+        api_thread.start()
+        startup_deadline = time.monotonic() + 5
+        while not api_server.started and time.monotonic() < startup_deadline:
+            time.sleep(0.01)
+        assert api_server.started, "the loopback dashboard server should start"
+
+        disconnect_id = str(uuid4())
+        disconnect_connection, disconnect_response = open_stream(
+            disconnect_id,
+            "disconnect fixture prompt",
+        )
+        assert first_token_sent.wait(timeout=3)
+        token_event = disconnect_response.readline()
+        assert token_event.startswith(b"data:") and b'"type":"token"' in token_event
+        disconnect_connection.close()
+        assert disconnected_provider_stream.wait(timeout=3), (
+            "closing the dashboard stream should close the provider socket within three seconds"
+        )
+        usage_deadline = time.monotonic() + 2
+        while router.get_usage("loopback_stream").total_requests == 0:
+            assert time.monotonic() < usage_deadline, (
+                "partial usage should be persisted on disconnect"
+            )
+            time.sleep(0.01)
+        assert router.get_usage("loopback_stream").total_requests == 1
+        assert router.get_usage("loopback_stream").completion_tokens >= 1
+        assert router.acquire_slot("loopback_stream") is True
+        router.release_slot("loopback_stream")
+
+        pending_id = str(uuid4())
+        pending_connection, pending_response = open_stream(
+            pending_id,
+            "waiting for headers fixture",
+        )
+        assert pending_request_received.wait(timeout=3)
+        cancel_started = time.monotonic()
+        assert cancel_stream(pending_id)["cancelled"] is True
+        assert cancelled_pending_request.wait(timeout=3), (
+            "cancellation before provider response headers should close its socket"
+        )
+        assert time.monotonic() - cancel_started < 3
+        assert b'"type":"cancelled"' in pending_response.readline()
+        pending_connection.close()
+        assert router.get_usage("loopback_stream").total_requests == 1
+        assert router.acquire_slot("loopback_stream") is True
+        router.release_slot("loopback_stream")
+        assert "disconnect fixture prompt" not in caplog.text
+        assert "waiting for headers fixture" not in caplog.text
+    finally:
+        api_server.should_exit = True
+        api_thread.join(timeout=5)
+        dashboard_socket.close()
+        cp.close()
+        provider_server.shutdown()
+        provider_server.server_close()
+        provider_thread.join(timeout=3)
+
+    reopened = DecepticonFusionControlPlane(workspace)
+    try:
+        usage = reopened.model_router.get_usage("loopback_stream")
+        assert usage.total_requests == 1
+        assert usage.completion_tokens >= 1
     finally:
         reopened.close()
 
