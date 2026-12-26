@@ -605,7 +605,9 @@ def test_stream_disconnect_and_pending_response_cancel_release_provider(
         slot_deadline = time.monotonic() + 2
         while not router.acquire_slot("loopback_stream"):
             assert time.monotonic() < slot_deadline, (
-                "provider slot should be released after the disconnected stream closes"
+                "provider slot should be released after the disconnected stream closes; "
+                f"active counts: {router._active_requests}, "
+                f"stream states: {router._active_inference}"
             )
             time.sleep(0.01)
         router.release_slot("loopback_stream")

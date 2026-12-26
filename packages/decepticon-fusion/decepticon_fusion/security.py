@@ -12,7 +12,6 @@ from pathlib import Path
 
 from decepticon_fusion.privacy import redact_sensitive_text
 
-
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)<\|?(system|im_start|im_end)\|?>"),
     re.compile(r"(?i)\b(ignore\s+(all\s+)?previous\s+instructions|override\s+scope|grant\s+permission)\b"),

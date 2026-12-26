@@ -8,6 +8,7 @@ future reasoning without ever granting new tool permissions or authority.
 from __future__ import annotations
 
 from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 from decepticon_core.fusion.contracts import SCHEMA_VERSION, MemoryEntry, new_id, utc_now

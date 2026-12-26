@@ -12,7 +12,6 @@ from decepticon_core.fusion.contracts import (
     SeverityLevel,
 )
 
-
 _SARIF_LEVEL_MAP: dict[SeverityLevel, str] = {
     SeverityLevel.CRITICAL: "error",
     SeverityLevel.HIGH: "error",

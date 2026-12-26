@@ -28,7 +28,6 @@ from decepticon_core.fusion.contracts import (
 )
 from decepticon_core.fusion.scope import EngagementScopeManifest
 
-
 ALLOWED_VALIDATION_ENVIRONMENTS = frozenset({"staging", "lab"})
 
 
