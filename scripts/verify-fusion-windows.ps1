@@ -16,8 +16,71 @@ $packageOutput = Join-Path $runnerTemp 'fusion-windows-package'
 $processIdLog = Join-Path $runnerTemp 'fusion-windows-process-ids.txt'
 $package = Join-Path $packageOutput 'DecepticonFusion'
 $executable = Join-Path $package 'DecepticonFusion.exe'
+$packageArchive = Join-Path $testRoot 'DecepticonFusion-test.zip'
+$extractedRoot = Join-Path $testRoot 'extracted-package'
+$reportPath = Join-Path $testRoot 'windows-acceptance-report.md'
 $uv = Get-Command uv.exe -ErrorAction SilentlyContinue
 $pwsh = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+$script:acceptanceChecks = [System.Collections.Generic.List[object]]::new()
+
+function Add-AcceptanceCheck {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Name,
+        [Parameter(Mandatory)]
+        [ValidateSet('PASS', 'INFO', 'NOT RUN', 'FAIL')]
+        [string]$Status,
+        [Parameter(Mandatory)]
+        [string]$Details
+    )
+
+    $script:acceptanceChecks.Add([pscustomobject]@{
+        Name = $Name
+        Status = $Status
+        Details = $Details
+    }) | Out-Null
+}
+
+function Write-AcceptanceReport {
+    $reportDirectory = Split-Path -Parent $reportPath
+    New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
+    $lines = @(
+        '# Decepticon Fusion Windows Acceptance Report'
+        ''
+        "- Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss K')"
+        "- Host: $env:COMPUTERNAME"
+        "- Report: $reportPath"
+        '- Model download or training: not performed'
+        ''
+        '| Check | Status | Evidence / notes |'
+        '|---|---|---|'
+    )
+    foreach ($check in $script:acceptanceChecks) {
+        $details = ($check.Details -replace '\|', '\|' -replace '\r?\n', ' ')
+        $lines += "| $($check.Name) | $($check.Status) | $details |"
+    }
+    $lines += @(
+        ''
+        "Logs: $logDirectory"
+        ''
+        'This report records checks performed by the local Windows acceptance script.'
+        'It does not claim Windows 11 or RTX 3050 qualification unless the recorded'
+        'host and hardware actually match those targets.'
+    )
+    Set-Content -LiteralPath $reportPath -Value $lines -Encoding utf8
+}
+
+trap {
+    $failureMessage = $_.Exception.Message
+    try {
+        Add-AcceptanceCheck -Name 'Script failure' -Status 'FAIL' -Details $failureMessage
+        Write-AcceptanceReport
+        Write-Host "Partial acceptance report: $reportPath"
+    } catch {
+        Write-Host "Could not write the partial Windows acceptance report: $($_.Exception.Message)"
+    }
+    throw
+}
 
 if ($env:OS -ne 'Windows_NT') {
     throw 'The Fusion Windows smoke test must run on Windows.'
@@ -61,8 +124,27 @@ public static class FusionConsoleControl
 New-Item -ItemType Directory -Path $testRoot, $logDirectory -Force | Out-Null
 Remove-Item -LiteralPath $processIdLog -Force -ErrorAction SilentlyContinue
 $script:processIdLog = $processIdLog
+$script:engagementId = $null
 $env:LOCALAPPDATA = Join-Path $testRoot 'local-app-data'
 New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
+
+try {
+    $osInfo = Get-CimInstance Win32_OperatingSystem
+    $processorInfo = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $gpuNames = @(
+        Get-CimInstance Win32_VideoController |
+            Select-Object -ExpandProperty Name
+    )
+    Add-AcceptanceCheck `
+        -Name 'Host and hardware inventory' `
+        -Status 'INFO' `
+        -Details "OS=$($osInfo.Caption) build=$($osInfo.BuildNumber); processor=$($processorInfo.Name); display adapters=$($gpuNames -join ', '); RAM and GPU qualification require matching measured hardware."
+} catch {
+    Add-AcceptanceCheck `
+        -Name 'Host and hardware inventory' `
+        -Status 'INFO' `
+        -Details "Hardware inventory was unavailable: $($_.Exception.Message)"
+}
 
 function Invoke-FusionCli {
     param(
@@ -264,6 +346,7 @@ Write-Host 'Running the Windows setup script.'
 if ($LASTEXITCODE -ne 0) {
     throw "Windows setup failed with exit code $LASTEXITCODE."
 }
+Add-AcceptanceCheck -Name 'Windows setup' -Status 'PASS' -Details 'The Windows setup script completed successfully.'
 
 Write-Host 'Creating an isolated workspace and checking status.'
 $status = Invoke-FusionCli -Arguments @('--workspace', $workspace, 'status') -CaptureOutput |
@@ -271,6 +354,10 @@ $status = Invoke-FusionCli -Arguments @('--workspace', $workspace, 'status') -Ca
 if ($status.product -ne 'Decepticon Fusion') {
     throw "Unexpected Fusion status response: $($status | ConvertTo-Json -Depth 6)"
 }
+Add-AcceptanceCheck `
+    -Name 'CLI and isolated workspace' `
+    -Status 'PASS' `
+    -Details "CLI status returned $($status.product) with privacy mode $($status.privacy_mode); workspace initialized at the temporary acceptance path."
 
 Write-Host "Starting the source launcher on 127.0.0.1:$SourcePort."
 Assert-NoListener -Port $SourcePort
@@ -291,6 +378,51 @@ try {
     Wait-ForDashboard -Port $SourcePort -Process $sourceProcess -StdOutPath $sourceStdOut -StdErrPath $sourceStdErr
     Assert-LoopbackListener -Port $SourcePort
     Assert-DashboardLocalGuards -Port $SourcePort
+    Add-AcceptanceCheck `
+        -Name 'Source startup, dashboard, and loopback binding' `
+        -Status 'PASS' `
+        -Details "Dashboard returned HTTP 200 on 127.0.0.1:$SourcePort; listener and cross-origin/host-rebinding checks passed."
+
+    $setupStatus = Invoke-RestMethod -Uri "http://127.0.0.1:$SourcePort/api/setup" -TimeoutSec 10
+    $smokeResult = Invoke-RestMethod `
+        -Uri "http://127.0.0.1:$SourcePort/api/setup/smoke" `
+        -Method Post `
+        -TimeoutSec 20
+    if (-not $smokeResult.passed -or $smokeResult.external_requests -ne 0 -or $smokeResult.model_requests -ne 0) {
+        throw "Local diagnostic smoke checks did not pass: $($smokeResult | ConvertTo-Json -Depth 6)"
+    }
+    $databaseSummary = @(
+        $setupStatus.databases | ForEach-Object {
+            "$($_.name):$($_.exists):$($_.bytes)"
+        }
+    ) -join ', '
+    Add-AcceptanceCheck `
+        -Name 'Local diagnostics and persistence' `
+        -Status 'PASS' `
+        -Details "Setup reported $($setupStatus.privacy_mode); SQLite diagnostics passed with zero external/model requests. Databases: $databaseSummary."
+
+    $modelStatus = Invoke-RestMethod -Uri "http://127.0.0.1:$SourcePort/api/models" -TimeoutSec 10
+    $providerCount = @($modelStatus.providers).Count
+    $providerCheckStatus = if ($providerCount -eq 0) { 'PASS' } else { 'INFO' }
+    Add-AcceptanceCheck `
+        -Name 'Optional provider absence and no-model startup' `
+        -Status $providerCheckStatus `
+        -Details "The dashboard model endpoint remained available with $providerCount configured providers; no inference or model download was started."
+
+    $createdEngagement = Invoke-RestMethod `
+        -Uri "http://127.0.0.1:$SourcePort/api/engagements" `
+        -Method Post `
+        -ContentType 'application/json' `
+        -Body (@{
+            name = 'windows-acceptance-fixture'
+            authorised_targets = @('example.test')
+            active_capabilities_enabled = $false
+        } | ConvertTo-Json -Depth 4) `
+        -TimeoutSec 10
+    $script:engagementId = $createdEngagement.engagement.engagement_id
+    if (-not $script:engagementId) {
+        throw 'The source dashboard did not return an engagement identifier for the persistence test.'
+    }
 
     $sourceOutput = Get-Content $sourceStdOut -Raw
     if ($sourceOutput -notmatch [regex]::Escape("http://127.0.0.1:$SourcePort")) {
@@ -300,6 +432,38 @@ try {
 } finally {
     if ($sourceProcess) {
         Stop-FusionGracefully -Process $sourceProcess -Port $SourcePort
+    }
+}
+
+Write-Host 'Restarting the source dashboard and checking persisted engagement state.'
+Assert-NoListener -Port $SourcePort
+$restartStdOut = Join-Path $logDirectory 'source-restart-stdout.log'
+$restartStdErr = Join-Path $logDirectory 'source-restart-stderr.log'
+$restartProcess = $null
+try {
+    $restartProcess = Start-ProcessTree `
+        -FilePath $pwsh.Source `
+        -ArgumentList @('-NoProfile', '-EncodedCommand', $encodedLaunchCommand) `
+        -StdOutPath $restartStdOut `
+        -StdErrPath $restartStdErr
+    Wait-ForDashboard `
+        -Port $SourcePort `
+        -Process $restartProcess `
+        -StdOutPath $restartStdOut `
+        -StdErrPath $restartStdErr
+    $persistedEngagements = @(
+        Invoke-RestMethod -Uri "http://127.0.0.1:$SourcePort/api/engagements" -TimeoutSec 10
+    )
+    if (-not ($persistedEngagements | Where-Object { $_.engagement_id -eq $script:engagementId })) {
+        throw "Engagement $($script:engagementId) was not present after restarting the dashboard."
+    }
+    Add-AcceptanceCheck `
+        -Name 'SQLite-backed state after restart' `
+        -Status 'PASS' `
+        -Details "The local engagement $($script:engagementId) remained available after a clean dashboard restart."
+} finally {
+    if ($restartProcess) {
+        Stop-FusionGracefully -Process $restartProcess -Port $SourcePort
     }
 }
 
@@ -346,6 +510,29 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
     throw "The package executable was not found at $executable."
 }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $package,
+    $packageArchive,
+    [System.IO.Compression.CompressionLevel]::Optimal,
+    $false
+)
+$packageArchiveHash = (Get-FileHash -LiteralPath $packageArchive -Algorithm SHA256).Hash
+$builtExecutableHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash
+Expand-Archive -LiteralPath $packageArchive -DestinationPath $extractedRoot -Force
+$extractedExecutable = Join-Path $extractedRoot 'DecepticonFusion.exe'
+if (-not (Test-Path -LiteralPath $extractedExecutable -PathType Leaf)) {
+    throw 'The extracted package did not contain DecepticonFusion.exe.'
+}
+$extractedExecutableHash = (Get-FileHash -LiteralPath $extractedExecutable -Algorithm SHA256).Hash
+if ($builtExecutableHash -ne $extractedExecutableHash) {
+    throw "The packaged executable hash changed during archive extraction: $builtExecutableHash != $extractedExecutableHash."
+}
+$extractedFileCount = @(Get-ChildItem -LiteralPath $extractedRoot -File -Recurse).Count
+Add-AcceptanceCheck `
+    -Name 'Package archive extraction and SHA-256' `
+    -Status 'PASS' `
+    -Details "Archive SHA-256=$packageArchiveHash; executable SHA-256=$extractedExecutableHash; extracted files=$extractedFileCount."
 
 Write-Host "Launching the one-folder executable on 127.0.0.1:$PackagePort."
 Assert-NoListener -Port $PackagePort
@@ -356,13 +543,26 @@ $packageStartedAt = Get-Date
 $packageProcess = $null
 try {
     $packageProcess = Start-ProcessTree `
-        -FilePath $executable `
+        -FilePath $extractedExecutable `
         -ArgumentList @() `
         -StdOutPath $packageStdOut `
         -StdErrPath $packageStdErr
     Wait-ForDashboard -Port $PackagePort -Process $packageProcess -StdOutPath $packageStdOut -StdErrPath $packageStdErr
     Assert-LoopbackListener -Port $PackagePort
     Assert-DashboardLocalGuards -Port $PackagePort
+    $packageSetup = Invoke-RestMethod -Uri "http://127.0.0.1:$PackagePort/api/setup" -TimeoutSec 10
+    $packageSmoke = Invoke-RestMethod `
+        -Uri "http://127.0.0.1:$PackagePort/api/setup/smoke" `
+        -Method Post `
+        -TimeoutSec 20
+    if (-not $packageSmoke.passed -or $packageSmoke.external_requests -ne 0 -or $packageSmoke.model_requests -ne 0) {
+        throw "Packaged local diagnostics did not pass: $($packageSmoke | ConvertTo-Json -Depth 6)"
+    }
+    $packageModels = Invoke-RestMethod -Uri "http://127.0.0.1:$PackagePort/api/models" -TimeoutSec 10
+    Add-AcceptanceCheck `
+        -Name 'Extracted package dashboard and diagnostics' `
+        -Status 'PASS' `
+        -Details "The extracted executable served the dashboard in $($packageSetup.privacy_mode); local diagnostics passed with zero external/model requests and $(@($packageModels.providers).Count) configured providers."
     $browserDeadline = (Get-Date).AddSeconds(15)
     $printedPackageUrl = $false
     $openedBrowser = $false
@@ -393,7 +593,27 @@ try {
     if ($packageProcess) {
         Stop-FusionGracefully -Process $packageProcess -Port $PackagePort
     }
+    if (Test-Path -LiteralPath $extractedRoot) {
+        Remove-Item -LiteralPath $extractedRoot -Recurse -Force
+    }
+    if (Test-Path -LiteralPath $extractedRoot) {
+        Add-AcceptanceCheck `
+            -Name 'Temporary extraction removal' `
+            -Status 'FAIL' `
+            -Details 'The temporary extracted test directory still exists.'
+        throw 'The temporary extracted test directory could not be removed.'
+    }
+    Add-AcceptanceCheck `
+        -Name 'Temporary extraction removal' `
+        -Status 'PASS' `
+        -Details 'The extracted smoke-test directory was removed; the built package output remains available for inspection.'
 }
 
+Add-AcceptanceCheck `
+    -Name 'Local provider benchmark' `
+    -Status 'NOT RUN' `
+    -Details 'The Windows smoke test does not install or download a model; run the explicit dashboard benchmark only with an operator-installed local model.'
+Write-AcceptanceReport
 Write-Host "Backup and restore passed. The package is available at $package."
+Write-Host "Readable acceptance report: $reportPath"
 Write-Host 'All Fusion Windows smoke checks passed.'

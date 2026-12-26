@@ -6,11 +6,13 @@ import threading
 import time
 from typing import Any
 
+import psutil
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from decepticon_fusion import defense
 from decepticon_fusion.cvss import score_vector
+from decepticon_fusion.hardware import HardwareDetector
 from decepticon_fusion.knowledge import (
     MAX_DOCUMENT_BYTES,
     Embedder,
@@ -233,17 +235,31 @@ def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) ->
     @app.post("/api/knowledge/evaluate-retrieval")
     def run_retrieval_evaluation(use_local_embeddings: bool = False) -> dict[str, Any]:
         if not use_local_embeddings:
-            return guarded(lambda: evaluate_knowledge_retrieval())
-        selected = local_embedder(cp)
-        if selected is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Assign a local model to the embeddings role before semantic evaluation",
-            )
-        embed, model = selected
-        return guarded(
-            lambda: {
-                **evaluate_knowledge_retrieval(embed=embed, embed_model=model),
-                "embedding_model": model,
-            }
-        )
+            result = guarded(lambda: evaluate_knowledge_retrieval())
+            model = None
+        else:
+            selected = local_embedder(cp)
+            if selected is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Assign a local model to the embeddings role before semantic evaluation",
+                )
+            embed, model = selected
+            result = guarded(lambda: evaluate_knowledge_retrieval(embed=embed, embed_model=model))
+
+        hardware = HardwareDetector.detect(str(cp.workspace_dir))
+        result["benchmark"]["system"] = {
+            "os": hardware.os_name,
+            "cpu_cores": hardware.cpu_cores,
+            "ram_total_gb": hardware.total_ram_gb,
+            "ram_available_gb": hardware.available_ram_gb,
+            "gpu_name": hardware.gpu_name,
+            "vram_total_mb": hardware.dedicated_vram_mb,
+            "vram_used_mb": hardware.used_vram_mb,
+            "vram_free_mb": hardware.free_vram_mb,
+            "gpu_utilization_percent": hardware.gpu_utilization_percent,
+            "process_rss_mb": round(psutil.Process().memory_info().rss / (1024**2), 1),
+            "resource_profile": cp.governor.profile.name.value,
+        }
+        result["benchmark"]["provider"] = model
+        return result

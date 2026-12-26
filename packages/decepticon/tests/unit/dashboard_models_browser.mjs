@@ -227,12 +227,13 @@ if (mode === "setup") {
     throw new Error(`Knowledge Base controls are missing: ${JSON.stringify(knowledgeControls)}`);
   }
   const reportControls = await evaluate(
-    `({reportImport: Boolean(document.querySelector('#research-report-import')), ` +
+    `({reportPreview: Boolean(document.querySelector('#research-report-preview-button')), ` +
+      `reportImport: Boolean(document.querySelector('#research-report-import')), ` +
       `authority: Boolean(document.querySelector('#research-report-authorized')), ` +
       `identifierReview: Boolean(document.querySelector('#research-report-identifiers')), ` +
       `licenceReference: Boolean(document.querySelector('#kb-licence-url'))})`,
   );
-  if (!reportControls.reportImport || !reportControls.authority ||
+  if (!reportControls.reportPreview || !reportControls.reportImport || !reportControls.authority ||
       !reportControls.identifierReview || !reportControls.licenceReference) {
     throw new Error(`Defensive report controls are missing: ${JSON.stringify(reportControls)}`);
   }
@@ -260,6 +261,12 @@ if (mode === "setup") {
     "Synthetic contact analyst@example.test; no account lookup was performed.",
   );
   await click("#research-report-authorized");
+  await click("#research-report-preview-button");
+  await waitFor(
+    "document.querySelector('#research-report-preview').textContent.includes('[REDACTED_EMAIL]') && " +
+      "document.querySelector('#research-report-result').textContent.includes('\"persisted\": false')",
+    "non-persistent sanitized report preview",
+  );
   await click("#research-report-identifiers");
   await click("#research-report-import");
   await waitFor(

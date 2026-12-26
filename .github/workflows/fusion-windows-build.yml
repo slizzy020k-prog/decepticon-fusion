@@ -40,6 +40,8 @@ jobs:
             tests: packages/decepticon/tests/unit/test_fusion_knowledge.py
           - group: phase5
             tests: packages/decepticon/tests/unit/test_fusion_phase5.py
+          - group: phase6
+            tests: packages/decepticon/tests/unit/test_fusion_phase6.py
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
@@ -88,7 +90,8 @@ jobs:
             --with ruff==0.15.14 `
             ruff check packages/decepticon-fusion/decepticon_fusion `
               packages/decepticon/tests/unit/test_fusion_phase2.py `
-              packages/decepticon/tests/unit/test_fusion_phase5.py 2>&1 |
+              packages/decepticon/tests/unit/test_fusion_phase5.py `
+              packages/decepticon/tests/unit/test_fusion_phase6.py 2>&1 |
             Tee-Object -FilePath (Join-Path $diagnostics 'ruff.log')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Audit locked Fusion runtime dependencies
@@ -229,6 +232,7 @@ jobs:
           name: decepticon-fusion-windows-diagnostics
           path: |
             ${{ runner.temp }}/decepticon-fusion-smoke-*/logs/
+            ${{ runner.temp }}/decepticon-fusion-smoke-*/windows-acceptance-report.md
             ${{ runner.temp }}/fusion-windows-process-ids.txt
             ${{ runner.temp }}/fusion-windows-diagnostics/
           if-no-files-found: warn

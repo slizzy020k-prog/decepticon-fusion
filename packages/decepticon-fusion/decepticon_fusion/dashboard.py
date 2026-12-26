@@ -370,7 +370,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="label">Import a sanitized defensive research report</div>
-      <p class="notice">Manual, offline import only. Do not use Fusion to query accounts or crawl sites. Common email/phone patterns are redacted before indexing; names and other identifiers require your review. The unredacted source is not retained; sanitized text is indexed locally.</p>
+      <p class="notice">Manual, offline import only. Do not use Fusion to query accounts or crawl sites. Preview the locally sanitized text and review names and other identifiers before import. The unredacted source is not retained; only sanitized text is indexed locally.</p>
       <div class="row">
         <select id="research-report-tool" aria-label="Report source">
           <option value="manual">Operator-provided report</option>
@@ -384,12 +384,14 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
         <input id="research-report-source" placeholder="Report provenance URL (optional)">
         <input id="research-report-licence-url" placeholder="Publisher licence reference (optional)">
         <input type="file" id="research-report-file" accept=".json,.jsonl,.csv,.txt,.md,.yaml,.yml,.rst,.log">
-        <button class="btn" id="research-report-import" type="button">Import sanitized report</button>
+        <button class="btn" id="research-report-preview-button" type="button">Preview sanitized report</button>
+        <button class="btn" id="research-report-import" type="button" disabled>Import reviewed report</button>
       </div>
       <div class="row">
         <label class="check-field"><input id="research-report-authorized" type="checkbox"> I have authority to process this report</label>
-        <label class="check-field"><input id="research-report-identifiers" type="checkbox"> I reviewed the report for direct identifiers</label>
+        <label class="check-field"><input id="research-report-identifiers" type="checkbox" disabled> I reviewed the sanitized preview for direct identifiers</label>
       </div>
+      <pre id="research-report-preview">Choose a report, confirm authority, and request a local preview. Preview text is not saved.</pre>
       <pre id="research-report-result">No report imported in this session.</pre>
     </div>
     <div class="card">
@@ -483,6 +485,7 @@ let privacyMode = 'local_only';
 let modelCatalogData = null;
 let activeInference = null;
 let setupDeferred = false;
+let researchReportPreview = null;
 const statusNode = document.getElementById('app-status');
 function showStatus(message) {
   statusNode.textContent = message;
@@ -1343,13 +1346,17 @@ async function refreshKnowledge() {
 async function kbRun(target, action) {
   const output = document.getElementById(target);
   output.textContent = 'Working...';
+  let result;
   try {
-    output.textContent = JSON.stringify(await action(), null, 2);
-    await refreshKnowledge();
+    result = await action();
+    output.textContent = JSON.stringify(result, null, 2);
   } catch (error) {
     output.textContent = 'Request failed.';
     showError(error);
+    return null;
   }
+  try { await refreshKnowledge(); } catch (error) { showError(error); }
+  return result;
 }
 function kbPost(path, body) {
   return api(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -1368,21 +1375,91 @@ function kbImport() {
     source_url: document.getElementById('kb-source').value.trim(), content: await file.text(),
   }));
 }
-function kbImportResearchReport() {
+function clearResearchReportPreview() {
+  researchReportPreview = null;
+  document.getElementById('research-report-preview').textContent =
+    'Choose a report, confirm authority, and request a local preview. Preview text is not saved.';
+  const reviewed = document.getElementById('research-report-identifiers');
+  reviewed.checked = false;
+  reviewed.disabled = true;
+  document.getElementById('research-report-import').disabled = true;
+}
+async function researchReportPayload() {
   const file = document.getElementById('research-report-file').files[0];
   if (!file) { showStatus('Choose a text report file first.'); return; }
   if (file.size > 5 * 1048576) { showStatus('Report exceeds the 5 MiB limit.'); return; }
-  kbRun('research-report-result', async () => kbPost('/api/research/import-report', {
+  const dataset = document.getElementById('research-report-dataset').value.trim();
+  const licence = document.getElementById('research-report-licence').value.trim();
+  if (!dataset || !licence) { showStatus('Dataset name and licence are required.'); return; }
+  if (!document.getElementById('research-report-authorized').checked) {
+    showStatus('Confirm authority before previewing the report.');
+    return;
+  }
+  return {
     source_tool: document.getElementById('research-report-tool').value,
-    dataset: document.getElementById('research-report-dataset').value.trim(),
-    licence: document.getElementById('research-report-licence').value.trim(),
+    dataset,
+    licence,
     licence_url: document.getElementById('research-report-licence-url').value.trim(),
     source_url: document.getElementById('research-report-source').value.trim(),
     filename: file.name,
     content: await file.text(),
-    authorized_use_confirmed: document.getElementById('research-report-authorized').checked,
-    direct_identifiers_reviewed: document.getElementById('research-report-identifiers').checked,
-  }));
+    authorized_use_confirmed: true,
+  };
+}
+async function previewResearchReport() {
+  let payload;
+  try { payload = await researchReportPayload(); } catch (error) { showError(error); return; }
+  if (!payload) return;
+  const result = document.getElementById('research-report-result');
+  const preview = document.getElementById('research-report-preview');
+  result.textContent = 'Generating a non-persistent local preview...';
+  preview.textContent = 'Previewing...';
+  try {
+    const response = await kbPost('/api/research/preview-report', payload);
+    researchReportPreview = {
+      fingerprint: JSON.stringify(payload),
+      sha256: response.preview_sha256,
+    };
+    preview.textContent = response.sanitized_preview;
+    result.textContent = JSON.stringify({
+      preview_sha256: response.preview_sha256,
+      redacted_email_patterns: response.redacted_email_patterns,
+      redacted_phone_patterns: response.redacted_phone_patterns,
+      persisted: response.persisted,
+      note: response.note,
+    }, null, 2);
+    document.getElementById('research-report-identifiers').disabled = false;
+    document.getElementById('research-report-import').disabled =
+      !document.getElementById('research-report-identifiers').checked;
+  } catch (error) {
+    clearResearchReportPreview();
+    result.textContent = 'Preview failed.';
+    showError(error);
+  }
+}
+async function kbImportResearchReport() {
+  if (!researchReportPreview) {
+    showStatus('Preview the sanitized report before importing it.');
+    return;
+  }
+  if (!document.getElementById('research-report-identifiers').checked) {
+    showStatus('Review the sanitized preview before importing the report.');
+    return;
+  }
+  let payload;
+  try { payload = await researchReportPayload(); } catch (error) { showError(error); return; }
+  if (!payload) return;
+  if (JSON.stringify(payload) !== researchReportPreview.fingerprint) {
+    clearResearchReportPreview();
+    showStatus('Report or metadata changed; request a new sanitized preview.');
+    return;
+  }
+  payload.preview_sha256 = researchReportPreview.sha256;
+  payload.direct_identifiers_reviewed = true;
+  const imported = await kbRun('research-report-result', () =>
+    kbPost('/api/research/import-report', payload)
+  );
+  if (imported) clearResearchReportPreview();
 }
 function kbQuery(path) {
   const query = document.getElementById('kb-query').value.trim();
@@ -1576,7 +1653,25 @@ document.getElementById('kb-filter').addEventListener('input', event => {
   document.querySelectorAll('#kb-catalogue tr').forEach(row => { row.hidden = !row.textContent.toLowerCase().includes(needle); });
 });
 document.getElementById('kb-import').addEventListener('click', kbImport);
+document.getElementById('research-report-preview-button').addEventListener('click', previewResearchReport);
 document.getElementById('research-report-import').addEventListener('click', kbImportResearchReport);
+document.getElementById('research-report-identifiers').addEventListener('change', event => {
+  document.getElementById('research-report-import').disabled =
+    !event.target.checked || !researchReportPreview;
+});
+for (const id of [
+  'research-report-tool',
+  'research-report-dataset',
+  'research-report-licence',
+  'research-report-licence-url',
+  'research-report-source',
+  'research-report-file',
+  'research-report-authorized',
+]) {
+  const input = document.getElementById(id);
+  input.addEventListener('input', clearResearchReportPreview);
+  input.addEventListener('change', clearResearchReportPreview);
+}
 document.getElementById('kb-search').addEventListener('click', () => kbQuery('/api/knowledge/search'));
 document.getElementById('kb-ask').addEventListener('click', () => kbQuery('/api/knowledge/ask'));
 document.getElementById('kb-analyze').addEventListener('click', kbAnalyze);

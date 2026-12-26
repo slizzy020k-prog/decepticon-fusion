@@ -87,6 +87,24 @@ For a real local run, record Fusion and provider process RSS before and during
 indexing and inference. The 16 GB / RTX 3050 LITE target is not considered
 hardware-qualified until that measurement is performed on the target machine.
 
+## Explicit dashboard benchmark
+
+The **AI Models** page provides an operator-triggered local benchmark. It sends a
+fixed benign prompt to an enabled loopback provider for one to three runs; it
+does not fetch weights or modify them. The result records time-to-first-token,
+total latency, token speed, and available process/system/GPU snapshots. Token
+speed uses provider counts when available and an approximate text-size estimate
+otherwise. Run it only with a model already installed by the operator, and do
+not treat a loopback fixture or a non-RTX host as target hardware acceptance.
+
+The **Knowledge Base** page separately evaluates four temporary synthetic
+defensive documents. It reports SQLite import/index time, retrieval query
+latencies and accuracy, and, when a local embeddings role is assigned, embedding
+index time and the model identifier. Hardware and process snapshots are included.
+Without an assigned embedding model, the report labels embeddings
+`not_configured`; cancellation is always labeled `not_measured` because the
+bounded evaluation is synchronous. Neither evaluation reads imported documents.
+
 ## Record results
 
 For every real provider run, record:

@@ -202,6 +202,19 @@ def test_manual_report_import_redacts_common_identifiers_and_requires_operator_r
         refused = client.post("/api/research/import-report", json=payload)
         assert refused.status_code == 409
         payload["authorized_use_confirmed"] = True
+        preview = client.post("/api/research/preview-report", json=payload)
+        assert preview.status_code == 200
+        preview_body = preview.json()
+        assert preview_body["persisted"] is False
+        assert "[REDACTED_EMAIL]" in preview_body["sanitized_preview"]
+        assert "[REDACTED_PHONE]" in preview_body["sanitized_preview"]
+        assert cp.knowledge.list_datasets() == []
+        payload["preview_sha256"] = preview_body["preview_sha256"]
+        payload["direct_identifiers_reviewed"] = False
+        assert client.post("/api/research/import-report", json=payload).status_code == 409
+        payload["direct_identifiers_reviewed"] = True
+        stale_preview = {**payload, "content": payload["content"] + " changed"}
+        assert client.post("/api/research/import-report", json=stale_preview).status_code == 409
         imported = client.post("/api/research/import-report", json=payload)
         assert imported.status_code == 200
         body = imported.json()
@@ -227,6 +240,18 @@ def test_retrieval_evaluation_uses_only_synthetic_temporary_documents(tmp_path: 
     assert report["recall_at_3"] == 1.0
     assert report["mode"] == "keyword"
     assert "temporary SQLite" in report["data_scope"]
+    assert report["benchmark"]["embedding_status"] == "not_configured"
+    assert report["benchmark"]["synthetic_indexing_ms"] >= 0
+    assert len(report["benchmark"]["retrieval_query_latency_ms"]) == 4
+    assert report["benchmark"]["cancellation"]["status"] == "not_measured"
+
+    semantic_report = evaluate_retrieval(
+        embed=lambda texts: [[float(len(text)), 1.0] for text in texts],
+        embed_model="synthetic-local-embedder",
+    )
+    assert semantic_report["benchmark"]["embedding_status"] == "measured"
+    assert semantic_report["benchmark"]["provider"] == "synthetic-local-embedder"
+    assert semantic_report["benchmark"]["embedding_index_ms"] is not None
 
     cp = DecepticonFusionControlPlane(tmp_path / "workspace")
     try:
@@ -234,6 +259,10 @@ def test_retrieval_evaluation_uses_only_synthetic_temporary_documents(tmp_path: 
         endpoint = client.post("/api/knowledge/evaluate-retrieval")
         assert endpoint.status_code == 200
         assert endpoint.json()["top1_accuracy"] == 1.0
+        benchmark = endpoint.json()["benchmark"]
+        assert benchmark["provider"] is None
+        assert benchmark["system"]["process_rss_mb"] > 0
+        assert "ram_available_gb" in benchmark["system"]
         assert (
             client.post("/api/knowledge/evaluate-retrieval?use_local_embeddings=true").status_code
             == 400
@@ -409,3 +438,24 @@ def test_local_model_benchmark_measures_loopback_stream_and_rejects_remote(
         cp.close()
         server.shutdown()
         server.server_close()
+
+
+def test_windows_acceptance_script_records_reported_package_checks() -> None:
+    repository = Path(__file__).resolve().parents[4]
+    script = (repository / "scripts" / "verify-fusion-windows.ps1").read_text(encoding="utf-8")
+    workflow = (repository / ".github" / "workflows" / "fusion-windows-build.yml").read_text(
+        encoding="utf-8"
+    )
+    for check in (
+        "Decepticon Fusion Windows Acceptance Report",
+        "Package archive extraction and SHA-256",
+        "SQLite-backed state after restart",
+        "Temporary extraction removal",
+        "Local diagnostics and persistence",
+        "Optional provider absence and no-model startup",
+    ):
+        assert check in script
+    assert "Write-AcceptanceReport" in script
+    assert "windows-acceptance-report.md" in workflow
+    assert "group: phase6" in workflow
+    assert "test_fusion_phase6.py" in workflow

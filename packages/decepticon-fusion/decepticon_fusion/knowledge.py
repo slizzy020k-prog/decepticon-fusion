@@ -17,6 +17,7 @@ import math
 import re
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -644,6 +645,8 @@ def evaluate_retrieval(
     )
     store = KnowledgeStore(":memory:")
     try:
+        benchmark_started = time.perf_counter()
+        indexing_started = time.perf_counter()
         imported = [
             store.import_document(
                 "synthetic-defensive-evaluation",
@@ -654,6 +657,8 @@ def evaluate_retrieval(
             )
             for name, body, _ in fixtures
         ]
+        indexing_ms = (time.perf_counter() - indexing_started) * 1000
+        embedding_index_ms: float | None = None
         if embed is not None:
             if not embed_model:
                 raise KnowledgeError(
@@ -661,7 +666,9 @@ def evaluate_retrieval(
                 )
             dataset_id = imported[0]["dataset_id"]
             store.begin_embedding(dataset_id, embed_model)
+            embedding_started = time.perf_counter()
             store.run_embedding(dataset_id, embed)
+            embedding_index_ms = (time.perf_counter() - embedding_started) * 1000
             status = store.list_datasets()[0]
             if status["embed_error"] or status["pending_chunks"]:
                 raise KnowledgeError(
@@ -670,13 +677,16 @@ def evaluate_retrieval(
                 )
 
         results = []
+        query_latencies_ms = []
         for expected_document, _, query in fixtures:
+            query_started = time.perf_counter()
             found = store.search(
                 query,
                 limit=3,
                 embed=embed,
                 embed_model=embed_model,
             )
+            query_latencies_ms.append((time.perf_counter() - query_started) * 1000)
             retrieved = [hit["document"] for hit in found["hits"]]
             results.append(
                 {
@@ -689,12 +699,29 @@ def evaluate_retrieval(
                 }
             )
         count = len(results)
+        average_query_ms = sum(query_latencies_ms) / len(query_latencies_ms)
         return {
             "fixtures": count,
             "top1_accuracy": round(sum(item["top1_correct"] for item in results) / count, 3),
             "recall_at_3": round(sum(item["recall_at_3"] for item in results) / count, 3),
             "mode": "hybrid" if embed is not None else "keyword",
             "data_scope": "synthetic documents in temporary SQLite; no real KB documents used",
+            "benchmark": {
+                "provider": embed_model,
+                "embedding_status": "measured" if embed is not None else "not_configured",
+                "synthetic_indexing_ms": round(indexing_ms, 3),
+                "embedding_index_ms": (
+                    round(embedding_index_ms, 3) if embedding_index_ms is not None else None
+                ),
+                "retrieval_query_latency_ms": [round(value, 3) for value in query_latencies_ms],
+                "retrieval_average_ms": round(average_query_ms, 3),
+                "retrieval_max_ms": round(max(query_latencies_ms), 3),
+                "total_evaluation_ms": round((time.perf_counter() - benchmark_started) * 1000, 3),
+                "cancellation": {
+                    "status": "not_measured",
+                    "reason": "The bounded four-fixture evaluation runs synchronously and does not expose a cancellation control.",
+                },
+            },
             "results": results,
         }
     finally:
