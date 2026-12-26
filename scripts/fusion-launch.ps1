@@ -22,7 +22,7 @@ if (-not $uv) {
 
 $project = Join-Path $RepoRoot 'packages\decepticon-fusion'
 $arguments = @(
-    'run', '--locked', '--project', $project,
+    'run', '--locked', '--python', '3.13.18', '--project', $project,
     'decepticon-fusion', '--workspace', $Workspace,
     'serve', '--host', $HostAddr, '--port', "$Port"
 )

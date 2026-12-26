@@ -602,7 +602,12 @@ def test_stream_disconnect_and_pending_response_cancel_release_provider(
             time.sleep(0.01)
         assert router.get_usage("loopback_stream").total_requests == 1
         assert router.get_usage("loopback_stream").completion_tokens >= 1
-        assert router.acquire_slot("loopback_stream") is True
+        slot_deadline = time.monotonic() + 2
+        while not router.acquire_slot("loopback_stream"):
+            assert time.monotonic() < slot_deadline, (
+                "provider slot should be released after the disconnected stream closes"
+            )
+            time.sleep(0.01)
         router.release_slot("loopback_stream")
 
         pending_id = str(uuid4())
@@ -781,7 +786,15 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
 
         r_ov = client.get("/api/overview")
         assert r_ov.status_code == 200
+        assert r_ov.json()["product"] == "Decepticon Fusion"
         assert r_ov.json()["privacy_mode"] == "local_only"
+        assert r_ov.json()["active_inference_count"] == 0
+        assert r_ov.json()["model_usage"]["total_requests"] == 0
+        assert "ram_used_percent" in r_ov.json()["hardware"]
+        activity = client.get("/api/activity")
+        assert activity.status_code == 200
+        assert activity.json()["control_plane_audit"] == []
+        assert activity.json()["privacy_egress_audit"] == []
 
         r_csrf = client.post(
             "/api/engagements",
@@ -893,6 +906,92 @@ def test_dashboard_api_endpoints(tmp_path: Path) -> None:
         assert r_download.content[:2] == b"PK"
     finally:
         cp.close()
+
+
+def test_dashboard_custom_local_models_persist_without_invented_metadata(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "dashboard-custom-model"
+    cp = DecepticonFusionControlPlane(workspace, resource_profile=ResourceProfileName.LITE)
+    try:
+        client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "Activity &amp; Logs" in page.text
+        assert 'id="register-custom-model"' in page.text
+        assert "Restore is CLI-only" in page.text
+        assert "time-to-first-token are not currently measured" in page.text
+
+        registered = client.post(
+            "/api/models/providers",
+            json={
+                "name": "local_custom",
+                "kind": "ollama",
+                "base_url": "http://127.0.0.1:9",
+            },
+        )
+        assert registered.status_code == 200
+        catalog = client.get("/api/models").json()
+        assert all("vram_mb" not in item for item in catalog["recommendations"])
+        provider = next(item for item in catalog["providers"] if item["name"] == "local_custom")
+        assert provider["connection_status"] == "not_tested"
+        assert provider["health"]["healthy"] is True
+        tested = client.post("/api/models/providers/local_custom/test")
+        assert tested.status_code == 200
+        assert tested.json()["healthy"] is False
+
+        custom = client.post(
+            "/api/models/custom",
+            json={
+                "provider_name": "local_custom",
+                "model_id": "operator-model-q4",
+                "context_window": 8192,
+            },
+        )
+        assert custom.status_code == 200
+        assert custom.json() == {
+            "provider_name": "local_custom",
+            "model_id": "operator-model-q4",
+            "custom": True,
+            "verified": False,
+        }
+        descriptor = client.get("/api/models").json()["models"][0]
+        assert descriptor["custom"] is True
+        assert descriptor["context_window"] == 8192
+        assert descriptor["estimated_vram_mb"] is None
+        assert descriptor["quantization"] is None
+
+        assigned = client.post(
+            "/api/models/assign",
+            json={
+                "role": "general_reasoning",
+                "provider_name": "local_custom",
+                "model_id": "operator-model-q4",
+                "context_tokens": 8192,
+            },
+        )
+        assert assigned.status_code == 200
+        assert client.post(
+            "/api/models/custom",
+            json={"provider_name": "missing-provider", "model_id": "model"},
+        ).status_code == 404
+    finally:
+        cp.close()
+
+    reopened = DecepticonFusionControlPlane(
+        workspace,
+        resource_profile=ResourceProfileName.LITE,
+    )
+    try:
+        reopened_client = TestClient(create_dashboard_app(reopened), base_url="http://127.0.0.1")
+        reopened_models = reopened_client.get("/api/models").json()
+        assert reopened_models["role_assignments"]["general_reasoning"] == (
+            "local_custom:operator-model-q4"
+        )
+        assert reopened_models["models"][0]["custom"] is True
+        assert reopened_models["models"][0]["estimated_vram_mb"] is None
+    finally:
+        reopened.close()
 
 
 def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp_path: Path) -> None:
@@ -1255,14 +1354,16 @@ def test_dashboard_model_controls_in_real_browser_and_after_restart(tmp_path: Pa
             check=False,
         )
         assert setup.returncode == 0, f"browser setup failed:\n{setup.stdout}\n{setup.stderr}"
-        assert json.loads(setup.stdout)["assignment"] == (
-            "loopback-fixture:small-context:3b"
-        )
-        assert provider_requests == [
+        setup_result = json.loads(setup.stdout)
+        assert setup_result["assignment"] == "loopback-fixture:small-context:3b"
+        assert setup_result["customModel"] == "operator-model-q4"
+        assert setup_result["engagement"] == "browser-fixture-engagement"
+        provider_scan = [
             "GET /api/tags",
             "POST /api/show",
             "POST /api/show",
         ]
+        assert provider_requests == provider_scan * 2
 
         stop_dashboard(dashboard_server, dashboard_thread)
         dashboard_server = dashboard_thread = None
@@ -1306,7 +1407,7 @@ def test_dashboard_model_controls_in_real_browser_and_after_restart(tmp_path: Pa
             "GET /api/tags",
             "POST /api/show",
             "POST /api/show",
-        ] * 2
+        ] * 3
     finally:
         if dashboard_server is not None and dashboard_thread is not None:
             stop_dashboard(dashboard_server, dashboard_thread)

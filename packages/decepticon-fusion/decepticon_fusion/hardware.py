@@ -12,10 +12,9 @@ import platform
 import shutil
 import subprocess
 from enum import StrEnum
-from typing import Any
 
 import psutil
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class ResourceProfileName(StrEnum):

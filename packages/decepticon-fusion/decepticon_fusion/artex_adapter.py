@@ -16,7 +16,6 @@ from decepticon_core.fusion.contracts import (
     EvidenceRecord,
     EvidenceReliability,
     FrameworkOrigin,
-    Observation,
     SecurityFinding,
     SeverityLevel,
 )

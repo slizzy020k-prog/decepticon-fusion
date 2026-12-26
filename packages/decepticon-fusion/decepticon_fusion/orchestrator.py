@@ -37,7 +37,7 @@ from decepticon_fusion.hardware import (
     ResourceProfileName,
 )
 from decepticon_fusion.memory import FusionMemoryStore
-from decepticon_fusion.model_routing import FusionModelRouter, ProviderProfile
+from decepticon_fusion.model_routing import FusionModelRouter, ModelDescriptor, ProviderProfile
 from decepticon_fusion.paths import ensure_workspace_layout
 from decepticon_fusion.pentestagent_adapter import ControlledWorkerPool
 from decepticon_fusion.privacy import EgressAuditEntry, EgressPolicyEngine, PrivacyMode
@@ -150,6 +150,13 @@ class DecepticonFusionControlPlane:
         if profile_row is not None:
             for profile_data in json.loads(profile_row[0]):
                 self.model_router.register_profile(ProviderProfile(**profile_data))
+        custom_models_row = self._state_conn.execute(
+            "SELECT setting_value FROM settings WHERE setting_key = ?",
+            ("custom_models",),
+        ).fetchone()
+        if custom_models_row is not None:
+            for model_data in json.loads(custom_models_row[0]):
+                self.model_router.register_model(ModelDescriptor(**model_data))
         assignment_row = self._state_conn.execute(
             "SELECT setting_value FROM settings WHERE setting_key = ?",
             ("role_assignments",),
@@ -240,6 +247,33 @@ class DecepticonFusionControlPlane:
             self._state_conn.execute(
                 "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
                 ("provider_profiles", json.dumps(profiles)),
+            )
+            self._state_conn.commit()
+
+    def register_custom_model(self, model: ModelDescriptor) -> None:
+        """Persist a manually described model without inferring its capabilities."""
+        if not model.custom:
+            raise ValueError("custom model descriptors must be marked custom")
+        profile = next(
+            (
+                item
+                for item in self.model_router.list_profiles()
+                if item.name == model.provider_name and item.enabled and item.is_local
+            ),
+            None,
+        )
+        if profile is None:
+            raise ValueError("custom models require an enabled local provider")
+        with self._state_lock:
+            self.model_router.register_model(model)
+            custom_models = [
+                item.model_dump(mode="json")
+                for item in self.model_router.list_models()
+                if item.custom
+            ]
+            self._state_conn.execute(
+                "INSERT OR REPLACE INTO settings (setting_key, setting_value) VALUES (?, ?)",
+                ("custom_models", json.dumps(custom_models)),
             )
             self._state_conn.commit()
 

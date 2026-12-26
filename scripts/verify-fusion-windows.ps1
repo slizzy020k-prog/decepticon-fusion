@@ -13,6 +13,7 @@ $restoredWorkspace = Join-Path $testRoot 'restored'
 $backup = Join-Path $testRoot 'Fusion-backup.zip'
 $logDirectory = Join-Path $testRoot 'logs'
 $packageOutput = Join-Path $runnerTemp 'fusion-windows-package'
+$processIdLog = Join-Path $runnerTemp 'fusion-windows-process-ids.txt'
 $package = Join-Path $packageOutput 'DecepticonFusion'
 $executable = Join-Path $package 'DecepticonFusion.exe'
 $uv = Get-Command uv.exe -ErrorAction SilentlyContinue
@@ -58,6 +59,8 @@ public static class FusionConsoleControl
 '@
 
 New-Item -ItemType Directory -Path $testRoot, $logDirectory -Force | Out-Null
+Remove-Item -LiteralPath $processIdLog -Force -ErrorAction SilentlyContinue
+$script:processIdLog = $processIdLog
 $env:LOCALAPPDATA = Join-Path $testRoot 'local-app-data'
 New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
 
@@ -69,7 +72,8 @@ function Invoke-FusionCli {
     )
 
     if ($CaptureOutput) {
-        $output = & $uv.Source run --locked --project $project decepticon-fusion @Arguments
+        $output = & $uv.Source run --locked --python 3.13.18 --project $project `
+            decepticon-fusion @Arguments
         $exitCode = $LASTEXITCODE
         if ($exitCode -ne 0) {
             throw "Fusion CLI failed with exit code ${exitCode}: $($output -join [Environment]::NewLine)"
@@ -77,7 +81,7 @@ function Invoke-FusionCli {
         return $output -join [Environment]::NewLine
     }
 
-    & $uv.Source run --locked --project $project decepticon-fusion @Arguments
+    & $uv.Source run --locked --python 3.13.18 --project $project decepticon-fusion @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "Fusion CLI failed with exit code $LASTEXITCODE."
     }
@@ -95,7 +99,7 @@ function Start-ProcessTree {
         [string]$StdErrPath
     )
 
-    Start-Process `
+    $process = Start-Process `
         -FilePath $FilePath `
         -ArgumentList $ArgumentList `
         -PassThru `
@@ -103,6 +107,8 @@ function Start-ProcessTree {
         -RedirectStandardOutput $StdOutPath `
         -RedirectStandardError $StdErrPath `
         -WorkingDirectory $repository
+    Add-Content -LiteralPath $script:processIdLog -Value $process.Id
+    return $process
 }
 
 function Stop-FusionGracefully {
@@ -187,7 +193,7 @@ function Wait-ForDashboard {
             $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/" -TimeoutSec 2
             if (
                 $response.StatusCode -eq 200 -and
-                $response.Content.Contains('DECEPTICON // Unified Security Platform')
+                $response.Content.Contains('DECEPTICON FUSION')
             ) {
                 return
             }
@@ -212,6 +218,28 @@ function Assert-LoopbackListener {
     if ($addresses.Count -ne 1 -or $addresses[0] -ne '127.0.0.1') {
         throw "Expected port $Port to listen only on 127.0.0.1; found: $($addresses -join ', ')"
     }
+}
+
+function Assert-DashboardLocalGuards {
+    param([Parameter(Mandatory)][int]$Port)
+
+    $dashboardUrl = "http://127.0.0.1:$Port/"
+    $hostStatus = & curl.exe --silent --show-error --output NUL --write-out '%{http_code}' `
+        --noproxy '*' --header 'Host: attacker.example' $dashboardUrl
+    if ($LASTEXITCODE -ne 0 -or $hostStatus -ne '403') {
+        throw "Dashboard host-rebinding probe expected HTTP 403 on port $Port; received $hostStatus."
+    }
+
+    $writeStatus = & curl.exe --silent --show-error --output NUL --write-out '%{http_code}' `
+        --noproxy '*' --request POST `
+        --header 'Origin: https://attacker.example' `
+        --header 'Content-Type: application/json' `
+        --data '{"name":"blocked-cross-origin-fixture","authorised_targets":["127.0.0.1"]}' `
+        "http://127.0.0.1:$Port/api/engagements"
+    if ($LASTEXITCODE -ne 0 -or $writeStatus -ne '403') {
+        throw "Dashboard cross-origin write probe expected HTTP 403 on port $Port; received $writeStatus."
+    }
+    Write-Host "Dashboard Host-rebinding and cross-origin write probes returned HTTP 403 on port $Port."
 }
 
 function Test-BrowserWasOpened {
@@ -262,6 +290,7 @@ try {
         -StdErrPath $sourceStdErr
     Wait-ForDashboard -Port $SourcePort -Process $sourceProcess -StdOutPath $sourceStdOut -StdErrPath $sourceStdErr
     Assert-LoopbackListener -Port $SourcePort
+    Assert-DashboardLocalGuards -Port $SourcePort
 
     $sourceOutput = Get-Content $sourceStdOut -Raw
     if ($sourceOutput -notmatch [regex]::Escape("http://127.0.0.1:$SourcePort")) {
@@ -276,7 +305,7 @@ try {
 
 Write-Host 'Checking that the CLI refuses a non-loopback bind.'
 $nonLoopbackOutput = @(
-    & $uv.Source run --locked --project $project decepticon-fusion `
+    & $uv.Source run --locked --python 3.13.18 --project $project decepticon-fusion `
         --workspace (Join-Path $testRoot 'non-loopback-workspace') `
         serve --host 0.0.0.0 --port ($SourcePort + 1) 2>&1
 )
@@ -333,6 +362,7 @@ try {
         -StdErrPath $packageStdErr
     Wait-ForDashboard -Port $PackagePort -Process $packageProcess -StdOutPath $packageStdOut -StdErrPath $packageStdErr
     Assert-LoopbackListener -Port $PackagePort
+    Assert-DashboardLocalGuards -Port $PackagePort
     $browserDeadline = (Get-Date).AddSeconds(15)
     $printedPackageUrl = $false
     $openedBrowser = $false

@@ -19,7 +19,7 @@ from starlette.background import BackgroundTask
 
 from decepticon_fusion.backup import create_workspace_backup
 from decepticon_fusion.hardware import HardwareDetector
-from decepticon_fusion.model_routing import ProviderProfile
+from decepticon_fusion.model_routing import ModelDescriptor, ProviderProfile
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.pentestagent_adapter import BUILTIN_PLAYBOOKS
 from decepticon_fusion.privacy import (
@@ -63,6 +63,12 @@ class AssignRoleRequest(BaseModel):
     context_tokens: int = Field(ge=1, le=32768)
 
 
+class RegisterCustomModelRequest(BaseModel):
+    provider_name: str = Field(min_length=1, max_length=120)
+    model_id: str = Field(min_length=1, max_length=240)
+    context_window: int | None = Field(default=None, ge=1, le=32768)
+
+
 class InferenceRequest(BaseModel):
     provider_name: str = Field(min_length=1, max_length=120)
     model_id: str = Field(min_length=1, max_length=240)
@@ -97,7 +103,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DECEPTICON // Unified Security Platform</title>
+<title>DECEPTICON FUSION // Local Security Research</title>
 <style>
   :root {
     --bg: #0b0f14; --panel: #111822; --border: #1e2a38;
@@ -132,11 +138,19 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   pre { background: #0d131b; border: 1px solid var(--border); padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 12px; margin-top: 10px; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
   #app-status { min-height: 1.3em; margin-bottom: 10px; color: var(--warn); font-size: 13px; }
+  .notice { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 8px 0; }
+  .provider-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .provider-row:last-child { border-bottom: 0; }
+  @media (max-width: 760px) {
+    body { display: block; }
+    nav { width: 100%; flex-direction: row; flex-wrap: wrap; }
+    main { padding: 14px; }
+  }
 </style>
 </head>
 <body>
 <nav>
-  <div class="brand">DECEPTICON</div>
+  <div class="brand">DECEPTICON FUSION</div>
   <button class="nav-btn active" data-page="overview">Overview</button>
   <button class="nav-btn" data-page="engagements">Engagements</button>
   <button class="nav-btn" data-page="models">AI Models</button>
@@ -145,10 +159,16 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   <button class="nav-btn" data-page="findings">Findings &amp; Evidence</button>
   <button class="nav-btn" data-page="memory">Memory &amp; Reflection</button>
   <button class="nav-btn" data-page="reports">Reports</button>
+  <button class="nav-btn" data-page="activity">Activity &amp; Logs</button>
   <button class="nav-btn" data-page="privacy">Settings &amp; Privacy</button>
 </nav>
 <main>
   <div id="app-status" role="status" aria-live="polite"></div>
+  <div class="row">
+    <label class="field" for="current-engagement">Current engagement
+      <select id="current-engagement"></select>
+    </label>
+  </div>
   <section id="overview" class="page active">
     <h2>System Overview</h2>
     <div class="grid" id="overview-cards"></div>
@@ -178,6 +198,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="card">
       <div class="label">Installed models and task roles</div>
       <p>Discovery contacts only the local provider you select. Model capabilities and limits come from provider metadata when available.</p>
+      <div id="provider-status-list"></div>
       <div class="row">
         <label class="field" for="discover-provider">Configured local provider<select id="discover-provider"></select></label>
         <button class="btn" id="discover-models">Discover installed models</button>
@@ -190,6 +211,17 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
       <p id="role-assignment-status" role="status"></p>
       <div id="discovered-model-details"></div>
+    </div>
+    <div class="card">
+      <div class="label">Register a custom local model</div>
+      <p class="notice">Use this for a compatible model that the local provider does not list. This records the model ID only; context and capabilities are not probed or assumed. Cloud providers are not eligible.</p>
+      <div class="row">
+        <label class="field" for="custom-provider">Local provider<select id="custom-provider"></select></label>
+        <label class="field" for="custom-model-id">Model ID<input id="custom-model-id" maxlength="240" placeholder="Exact ID accepted by the provider"></label>
+        <label class="field" for="custom-context">Reported context window<input id="custom-context" type="number" min="1" max="32768" placeholder="Optional"></label>
+        <button class="btn" id="register-custom-model">Register local model</button>
+      </div>
+      <p id="custom-model-status" role="status"></p>
     </div>
     <div class="card">
       <div class="label">Inference test</div>
@@ -216,6 +248,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   </section>
   <section id="agents" class="page">
     <h2>Specialists, Playbooks &amp; Tool Catalogue</h2>
+    <p class="notice">Registered adapters and catalog entries below are local configuration, not proof that an external ARTEX, Shannon, Docker, WSL2, or MCP service is installed or running. External service health checks are not implemented.</p>
     <div class="card"><pre id="agents-json">Loading...</pre></div>
   </section>
   <section id="assets" class="page">
@@ -237,7 +270,12 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   </section>
   <section id="reports" class="page">
     <h2>Reports (Markdown / JSON / SARIF)</h2>
-    <div class="card"><pre id="reports-json">Select or create an engagement to export reports.</pre></div>
+    <div class="card"><p class="notice">Report content is generated from the selected engagement and its local findings. PDF export is unavailable. Backup restore is available through the CLI into a new or empty workspace.</p><pre id="reports-json">Select or create an engagement to export reports.</pre></div>
+  </section>
+  <section id="activity" class="page">
+    <h2>Activity &amp; Logs</h2>
+    <p class="notice">This view shows persisted local control-plane and privacy audit records. Provider token and latency totals are aggregate metrics; per-token speed and time-to-first-token are not currently measured.</p>
+    <div class="card"><pre id="activity-json">Loading local audit history...</pre></div>
   </section>
   <section id="privacy" class="page">
     <h2>Settings &amp; Privacy</h2>
@@ -248,7 +286,7 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="card"><pre id="privacy-json">Loading...</pre></div>
     <div class="card">
       <div class="label">Local workspace backup</div>
-      <p>Backups stay in this computer's workspace. Restoring creates a new or empty workspace and never overwrites existing data.</p>
+      <p>Backups stay in this computer's workspace. Restore is CLI-only and requires a new or empty destination; it never overwrites existing data.</p>
       <div class="row">
         <button class="btn" id="create-backup">Create Backup</button>
         <div id="backup-download"></div>
@@ -304,7 +342,14 @@ async function refreshAll() {
       ['Engagements', ov.engagements_count],
       ['Providers', ov.providers_count],
       ['Agents', ov.agents_count],
-      ['CPU / RAM Free', `${ov.hardware.cpu_cores}c / ${ov.hardware.available_ram_gb} GB`]
+      ['CPU Cores', ov.hardware.cpu_cores],
+      ['System RAM In Use', `${ov.hardware.ram_used_percent}%`],
+      ['Free System RAM', `${ov.hardware.available_ram_gb} GB`],
+      ['Dedicated VRAM', ov.hardware.gpu_name
+        ? `${ov.hardware.free_vram_mb} / ${ov.hardware.dedicated_vram_mb} MB free`
+        : 'Not detected'],
+      ['Active Inference', ov.active_inference_count],
+      ['Recorded Model Requests', ov.model_usage.total_requests]
     ];
     const cardNodes = cards.map(([labelText, valueText]) => {
       const card = document.createElement('div');
@@ -322,6 +367,7 @@ async function refreshAll() {
     document.getElementById('hw-json').textContent = JSON.stringify({hardware: ov.hardware, pressure: ov.memory_pressure}, null, 2);
 
     const engs = await api('/api/engagements');
+    renderEngagementSelector(engs);
     if (!currentEngId && engs.length) currentEngId = engs[0].engagement_id;
     const rows = engs.map(e => {
       const row = document.createElement('tr');
@@ -346,8 +392,10 @@ async function refreshAll() {
     modelCatalogData = models;
     document.getElementById('models-json').textContent = JSON.stringify(models, null, 2);
     renderInferenceProviders(models.providers || []);
+    renderProviderStatuses(models.providers || []);
     renderModelConfiguration(models);
     document.getElementById('agents-json').textContent = JSON.stringify(await api('/api/agents'), null, 2);
+    document.getElementById('activity-json').textContent = JSON.stringify(await api('/api/activity'), null, 2);
     const privacy = await api('/api/privacy');
     document.getElementById('privacy-json').textContent = JSON.stringify(privacy, null, 2);
     renderApprovedDestinations(privacy.approved_external_destinations || []);
@@ -360,6 +408,28 @@ async function refreshAll() {
     showStatus('');
   } catch (error) {
     showError(error);
+  }
+}
+function renderEngagementSelector(engagements) {
+  const select = document.getElementById('current-engagement');
+  const options = engagements.map(engagement => {
+    const option = document.createElement('option');
+    option.value = engagement.engagement_id;
+    option.textContent = `${engagement.name} (${engagement.status})`;
+    return option;
+  });
+  if (!options.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'No engagement created';
+    options.push(option);
+  }
+  select.replaceChildren(...options);
+  if (engagements.some(engagement => engagement.engagement_id === currentEngId)) {
+    select.value = currentEngId;
+  } else {
+    currentEngId = engagements[0] ? engagements[0].engagement_id : null;
+    select.value = currentEngId || '';
   }
 }
 function renderInferenceProviders(providers) {
@@ -381,6 +451,66 @@ function renderInferenceProviders(providers) {
   }
   select.replaceChildren(...options);
   if (providers.some(provider => provider.name === previous)) select.value = previous;
+}
+function renderProviderStatuses(providers) {
+  const container = document.getElementById('provider-status-list');
+  const rows = providers.map(provider => {
+    const row = document.createElement('div');
+    row.className = 'provider-row';
+    const label = document.createElement('span');
+    const status = provider.health && provider.health.reason
+      ? `Configuration issue: ${provider.health.reason}`
+      : 'Configured; connection not tested';
+    label.textContent = `${provider.name} (${provider.kind}) — ${status}`;
+    const test = document.createElement('button');
+    test.type = 'button';
+    test.className = 'btn';
+    test.textContent = 'Test connection';
+    test.dataset.providerName = provider.name;
+    row.append(label, test);
+    return row;
+  });
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.className = 'notice';
+    empty.textContent = 'No inference providers are configured.';
+    rows.push(empty);
+  }
+  container.replaceChildren(...rows);
+
+  const select = document.getElementById('custom-provider');
+  const options = providers.filter(provider => provider.is_local && provider.enabled).map(provider => {
+    const option = document.createElement('option');
+    option.value = provider.name;
+    option.textContent = `${provider.name} (${provider.kind})`;
+    return option;
+  });
+  if (!options.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'Add a local provider first';
+    option.disabled = true;
+    option.selected = true;
+    options.push(option);
+  }
+  select.replaceChildren(...options);
+  document.getElementById('register-custom-model').disabled = !providers.some(
+    provider => provider.is_local && provider.enabled
+  );
+}
+async function testProvider(name, button, label) {
+  button.disabled = true;
+  label.textContent = `${name} — testing local provider connection...`;
+  try {
+    const result = await api(`/api/models/providers/${encodeURIComponent(name)}/test`, {method:'POST'});
+    label.textContent = result.healthy
+      ? `${name} — reachable (${result.latency_ms} ms; model catalog refreshed)`
+      : `${name} — unavailable: ${result.reason || 'provider did not respond'}`;
+  } catch (error) {
+    label.textContent = `${name} — connection test failed: ${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
 }
 function renderModelConfiguration(models) {
   const discoverSelect = document.getElementById('discover-provider');
@@ -622,6 +752,28 @@ async function addProvider() {
     showStatus('Provider registered. Network access remains subject to the selected privacy mode.');
   } catch (error) { showError(error); }
 }
+async function registerCustomModel() {
+  const provider_name = document.getElementById('custom-provider').value;
+  const model_id = document.getElementById('custom-model-id').value.trim();
+  const rawContext = document.getElementById('custom-context').value.trim();
+  const context_window = rawContext ? Number(rawContext) : null;
+  if (!provider_name || !model_id || (context_window !== null && !Number.isInteger(context_window))) {
+    showStatus('Choose a local provider, enter its exact model ID, and use a whole-number context window.');
+    return;
+  }
+  try {
+    const result = await api('/api/models/custom', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({provider_name, model_id, context_window})
+    });
+    document.getElementById('custom-model-id').value = '';
+    document.getElementById('custom-context').value = '';
+    await refreshAll();
+    document.getElementById('custom-model-status').textContent =
+      `${result.model_id} was saved for ${provider_name}. Provider compatibility was not probed.`;
+  } catch (error) { showError(error); }
+}
 async function runInference() {
   const provider_name = document.getElementById('infer-provider').value;
   const model_id = document.getElementById('infer-model').value.trim();
@@ -830,6 +982,17 @@ async function setPrivacyMode() {
 document.querySelectorAll('.nav-btn').forEach(btn => btn.addEventListener('click', () => showPage(btn.dataset.page, btn)));
 document.getElementById('create-engagement').addEventListener('click', createEngagement);
 document.getElementById('add-provider').addEventListener('click', addProvider);
+document.getElementById('register-custom-model').addEventListener('click', registerCustomModel);
+document.getElementById('provider-status-list').addEventListener('click', event => {
+  const button = event.target.closest('button[data-provider-name]');
+  if (!button) return;
+  const label = button.parentElement.querySelector('span');
+  testProvider(button.dataset.providerName, button, label);
+});
+document.getElementById('current-engagement').addEventListener('change', event => {
+  currentEngId = event.target.value || null;
+  refreshAll();
+});
 document.getElementById('discover-models').addEventListener('click', discoverModels);
 document.getElementById('assignment-role').addEventListener('change', selectAssignedRoleModel);
 document.getElementById('assignment-model').addEventListener('change', updateAssignmentContext);
@@ -928,14 +1091,31 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             free_vram_mb=hw.free_vram_mb,
             has_gpu=hw.has_nvidia_gpu,
         )
+        hardware = hw.model_dump(mode="json")
+        hardware["ram_used_percent"] = round(
+            100 * (hw.total_ram_gb - hw.available_ram_gb) / hw.total_ram_gb, 1
+        ) if hw.total_ram_gb > 0 else None
+        usage = cp.model_router.usage_snapshot()
+        usage_totals = {
+            "prompt_tokens": sum(int(value.get("prompt_tokens", 0)) for value in usage.values()),
+            "completion_tokens": sum(int(value.get("completion_tokens", 0)) for value in usage.values()),
+            "total_requests": sum(int(value.get("total_requests", 0)) for value in usage.values()),
+            "estimated_cost_usd": round(
+                sum(float(value.get("estimated_cost_usd", 0.0)) for value in usage.values()),
+                6,
+            ),
+        }
         return {
-            "product": "Decepticon",
+            "product": "Decepticon Fusion",
             "privacy_mode": cp.egress.mode.value,
             "resource_profile": cp.governor.profile.name.value,
             "engagements_count": len(cp.engagements),
             "providers_count": len(cp.model_router.list_profiles()),
             "agents_count": len(cp.agents.list_descriptors()),
-            "hardware": hw.model_dump(mode="json"),
+            "hardware": hardware,
+            "active_inference_count": cp.model_router.active_inference_count(),
+            "model_usage": usage_totals,
+            "role_assignments": cp.model_router.get_role_assignments(),
             "memory_pressure": pressure.model_dump(mode="json"),
         }
 
@@ -989,6 +1169,7 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
                     "is_local": p.is_local,
                     "enabled": p.enabled,
                     "health": cp.model_router.check_provider_health(p.name),
+                    "connection_status": "not_tested",
                     "usage": {
                         "prompt_tokens": usage.prompt_tokens,
                         "completion_tokens": usage.completion_tokens,
@@ -1076,6 +1257,36 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
     @app.post("/api/models/providers/{provider_name}/test")
     def test_provider(provider_name: str) -> dict[str, Any]:
         return cp.model_router.check_provider_health(provider_name, probe_network=True)
+
+    @app.post("/api/models/custom")
+    def register_custom_model(req: RegisterCustomModelRequest) -> dict[str, Any]:
+        profile = next(
+            (item for item in cp.model_router.list_profiles() if item.name == req.provider_name),
+            None,
+        )
+        if profile is None:
+            raise HTTPException(status_code=404, detail="provider not found")
+        if not profile.enabled or not profile.is_local:
+            raise HTTPException(
+                status_code=409,
+                detail="custom models can only be registered for enabled local providers",
+            )
+        model = ModelDescriptor(
+            provider_name=req.provider_name,
+            model_id=req.model_id,
+            context_window=req.context_window,
+            custom=True,
+        )
+        try:
+            cp.register_custom_model(model)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "provider_name": model.provider_name,
+            "model_id": model.model_id,
+            "custom": True,
+            "verified": False,
+        }
 
     @app.post("/api/models/infer")
     def infer(req: InferenceRequest) -> dict[str, Any]:
@@ -1229,6 +1440,18 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             "playbooks": sorted(BUILTIN_PLAYBOOKS.keys()),
             "tools": [t.model_dump(mode="json") for t in cp.catalogue.list_tools()],
             "mcp_servers": [s.model_dump(mode="json") for s in cp.catalogue.list_servers()],
+        }
+
+    @app.get("/api/activity")
+    def get_activity() -> dict[str, Any]:
+        return {
+            "control_plane_audit": [
+                event.model_dump(mode="json") for event in cp.audit_log[-100:]
+            ],
+            "privacy_egress_audit": [
+                event.model_dump(mode="json") for event in cp.egress.audit_log[-100:]
+            ],
+            "model_usage_by_provider": cp.model_router.usage_snapshot(),
         }
 
     @app.get("/api/assets/{engagement_id}")

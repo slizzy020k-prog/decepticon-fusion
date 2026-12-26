@@ -28,12 +28,12 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 
 Push-Location $repository
 try {
-    & $uv.Source sync --locked --project $project --extra packaging
+    & $uv.Source sync --locked --python 3.13.18 --project $project --extra packaging
     if ($LASTEXITCODE -ne 0) {
         throw "Fusion packaging dependency setup failed with exit code $LASTEXITCODE."
     }
 
-    & $uv.Source run --locked --project $project --extra packaging pyinstaller `
+    & $uv.Source run --locked --python 3.13.18 --project $project --extra packaging pyinstaller `
         --noconfirm --clean --distpath $output --workpath $work $spec
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller failed with exit code $LASTEXITCODE."
