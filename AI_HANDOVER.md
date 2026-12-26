@@ -60,10 +60,9 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 - The dashboard has no account login; keep it loopback-only.
 - There is no guided first-run wizard. Users install a local provider separately and configure it from AI Models; the overview does not yet summarize the active provider/model.
 - External ARTEX/Shannon/Docker/WSL2 service health, dashboard restore, PDF reports, interactive asset graph rendering, and provider token-speed/first-token metrics remain unavailable or unverified. See [the Phase 3 checklist](docs/operations/phase-3-requirements-checklist.md) and [local inference compatibility](docs/operations/local-inference-compatibility.md).
-- Earlier Windows smoke attempts caught a PowerShell parser error, a shutdown-handler runspace issue, child-console Ctrl+C delivery, a wrapper exit code of 1, and an empty-argument-array launch issue. The current harness checks port release, accepts exit code 1 only when the port is clear, and supports launching the package without arguments. The later December 25 smoke run above passed setup, shutdown, backup/restore, package launch, and artifact upload.
 
 ## Remaining verification
 
-1. Run the expanded workflow on the exact revision when Actions spending is permitted, including setup, loopback checks, backup/restore, package start, and graceful shutdown; then repeat on a Windows 11 client or self-hosted runner.
+1. Run the expanded Windows workflow on a permitted Windows runner, then repeat on a Windows 11 client or self-hosted runner for desktop compatibility.
 2. Test a supported local inference server on loopback without downloading model weights as part of routine development.
 3. Run broader repository tests after the focused Fusion checks.
