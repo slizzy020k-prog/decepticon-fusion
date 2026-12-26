@@ -812,6 +812,7 @@ dependencies = [
     { name = "decepticon-core" },
     { name = "fastapi" },
     { name = "psutil" },
+    { name = "pyyaml" },
     { name = "uvicorn" },
 ]
 
@@ -826,6 +827,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0,<1" },
     { name = "psutil", specifier = ">=6.0.0,<8" },
     { name = "pyinstaller", marker = "extra == 'packaging'", specifier = ">=6.10.0,<7" },
+    { name = "pyyaml", specifier = ">=6.0.0,<7" },
     { name = "uvicorn", specifier = ">=0.30.0,<1" },
 ]
 provides-extras = ["packaging"]

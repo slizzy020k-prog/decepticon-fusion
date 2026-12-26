@@ -9,6 +9,11 @@ The maintained Phase 3 implementation and evidence checklist is in
 See [local inference compatibility](docs/operations/local-inference-compatibility.md)
 for supported provider boundaries and unverified runtimes.
 
+Which upstream source is included, excluded or still pending is recorded in
+[docs/operations/source-consolidation.md](docs/operations/source-consolidation.md).
+Review an API specification offline with
+`decepticon-fusion analyze-api-spec <file>` or from **Asset Intelligence**.
+
 ## What This Project Does
 
 | Framework | Role in Decepticon Fusion | Key Capabilities Integrated |

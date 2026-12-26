@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from decepticon_core.fusion.contracts import FrameworkOrigin
+from decepticon_fusion.api_spec import MAX_SPEC_CHARS, SpecParseError, analyze_spec
 from decepticon_fusion.backup import create_workspace_backup, restore_workspace_backup
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.paths import default_workspace_path
@@ -73,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     p_mem.add_argument("query")
     p_mem.add_argument("--namespace", default=None)
 
+    p_spec = sub.add_parser(
+        "analyze-api-spec", help="Inventory an OpenAPI, Swagger or Postman file offline"
+    )
+    p_spec.add_argument("file")
+
     p_backup = sub.add_parser("backup", help="Create a local, integrity-checked workspace backup")
     p_backup.add_argument("--output", default=None, help="Destination zip path")
 
@@ -94,6 +100,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "serve" and not _is_loopback_host(args.host):
         parser.error("remote dashboard binding is disabled; use localhost or a loopback IP")
+    if args.cmd == "analyze-api-spec":
+        try:
+            with open(args.file, encoding="utf-8-sig") as handle:
+                text = handle.read(MAX_SPEC_CHARS + 1)
+            print(json.dumps(analyze_spec(text), indent=2))
+        except (OSError, UnicodeError, SpecParseError) as exc:
+            print(f"Cannot analyze specification: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.cmd == "restore":
         restored = restore_workspace_backup(
             args.archive,

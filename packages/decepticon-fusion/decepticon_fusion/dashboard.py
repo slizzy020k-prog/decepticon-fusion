@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from decepticon_fusion.api_spec import MAX_SPEC_CHARS, SpecParseError, analyze_spec
 from decepticon_fusion.backup import create_workspace_backup
 from decepticon_fusion.hardware import HardwareDetector
 from decepticon_fusion.model_routing import ModelDescriptor, ProviderProfile
@@ -86,6 +87,10 @@ class InferenceStreamRequest(InferenceRequest):
 
 class CancelInferenceRequest(BaseModel):
     request_id: UUID
+
+
+class ApiSpecRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=MAX_SPEC_CHARS)
 
 
 class PrivacyModeRequest(BaseModel):
@@ -254,6 +259,12 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   <section id="assets" class="page">
     <h2>Asset Intelligence</h2>
     <div class="card"><pre id="assets-json">Select or create an engagement to inspect its asset graph.</pre></div>
+    <div class="card">
+      <div class="label">API specification review (offline)</div>
+      <p class="notice">OpenAPI, Swagger or Postman, parsed on this computer. No requests are sent and declared hosts are not added to any authorised scope.</p>
+      <div class="row"><input type="file" id="spec-file" accept=".json,.yaml,.yml"><button class="btn" id="analyze-spec">Analyze</button></div>
+      <pre id="spec-json">Choose a specification file.</pre>
+    </div>
   </section>
   <section id="findings" class="page">
     <h2>Findings &amp; Evidence</h2>
@@ -883,6 +894,23 @@ async function cancelInference() {
   } catch (_) { /* Aborting the stream still releases the browser request. */ }
   current.controller.abort();
 }
+async function analyzeSpec() {
+  const file = document.getElementById('spec-file').files[0];
+  const output = document.getElementById('spec-json');
+  if (!file) { showStatus('Choose a specification file first.'); return; }
+  output.textContent = 'Analyzing...';
+  try {
+    const result = await api('/api/api-spec/analyze', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({content: await file.text()}),
+    });
+    output.textContent = JSON.stringify(result, null, 2);
+  } catch (error) {
+    output.textContent = 'Analysis failed.';
+    showError(error);
+  }
+}
 async function searchMemory() {
   const q = document.getElementById('mem-query').value.trim();
   if (!q) return;
@@ -999,6 +1027,7 @@ document.getElementById('assignment-model').addEventListener('change', updateAss
 document.getElementById('assign-model').addEventListener('click', assignModel);
 document.getElementById('run-inference').addEventListener('click', runInference);
 document.getElementById('cancel-inference').addEventListener('click', cancelInference);
+document.getElementById('analyze-spec').addEventListener('click', analyzeSpec);
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);
 document.getElementById('create-backup').addEventListener('click', createBackup);
@@ -1092,13 +1121,17 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             has_gpu=hw.has_nvidia_gpu,
         )
         hardware = hw.model_dump(mode="json")
-        hardware["ram_used_percent"] = round(
-            100 * (hw.total_ram_gb - hw.available_ram_gb) / hw.total_ram_gb, 1
-        ) if hw.total_ram_gb > 0 else None
+        hardware["ram_used_percent"] = (
+            round(100 * (hw.total_ram_gb - hw.available_ram_gb) / hw.total_ram_gb, 1)
+            if hw.total_ram_gb > 0
+            else None
+        )
         usage = cp.model_router.usage_snapshot()
         usage_totals = {
             "prompt_tokens": sum(int(value.get("prompt_tokens", 0)) for value in usage.values()),
-            "completion_tokens": sum(int(value.get("completion_tokens", 0)) for value in usage.values()),
+            "completion_tokens": sum(
+                int(value.get("completion_tokens", 0)) for value in usage.values()
+            ),
             "total_requests": sum(int(value.get("total_requests", 0)) for value in usage.values()),
             "estimated_cost_usd": round(
                 sum(float(value.get("estimated_cost_usd", 0.0)) for value in usage.values()),
@@ -1154,7 +1187,11 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
         if engagement_id not in cp.engagements:
             raise HTTPException(status_code=404, detail="engagement not found")
         cancelled = cp.emergency_stop(engagement_id)
-        return {"engagement_id": engagement_id, "emergency_stop": True, "cancelled_tasks": cancelled}
+        return {
+            "engagement_id": engagement_id,
+            "emergency_stop": True,
+            "cancelled_tasks": cancelled,
+        }
 
     @app.get("/api/models")
     def get_models() -> dict[str, Any]:
@@ -1226,7 +1263,10 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"registered": profile.name, "health": cp.model_router.check_provider_health(profile.name)}
+        return {
+            "registered": profile.name,
+            "health": cp.model_router.check_provider_health(profile.name),
+        }
 
     @app.post("/api/models/providers/{provider_name}/discover")
     def discover_provider_models(provider_name: str) -> dict[str, Any]:
@@ -1252,7 +1292,10 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
                 status_code=502,
                 detail=f"provider discovery failed ({type(exc).__name__})",
             ) from exc
-        return {"provider_name": provider_name, "models": [m.model_dump(mode="json") for m in models]}
+        return {
+            "provider_name": provider_name,
+            "models": [m.model_dump(mode="json") for m in models],
+        }
 
     @app.post("/api/models/providers/{provider_name}/test")
     def test_provider(provider_name: str) -> dict[str, Any]:
@@ -1410,7 +1453,9 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             None,
         )
         if descriptor is None:
-            raise HTTPException(status_code=422, detail="select a model discovered from a configured provider")
+            raise HTTPException(
+                status_code=422, detail="select a model discovered from a configured provider"
+            )
         max_context = cp.governor.profile.max_context_tokens
         if descriptor.context_window is not None:
             max_context = min(max_context, descriptor.context_window)
@@ -1445,9 +1490,7 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
     @app.get("/api/activity")
     def get_activity() -> dict[str, Any]:
         return {
-            "control_plane_audit": [
-                event.model_dump(mode="json") for event in cp.audit_log[-100:]
-            ],
+            "control_plane_audit": [event.model_dump(mode="json") for event in cp.audit_log[-100:]],
             "privacy_egress_audit": [
                 event.model_dump(mode="json") for event in cp.egress.audit_log[-100:]
             ],
@@ -1475,6 +1518,13 @@ def create_dashboard_app(cp: DecepticonFusionControlPlane) -> FastAPI:
             "sha256": rec.sha256,
             "integrity_valid": cp.evidence.verify_evidence_blob(evidence_id),
         }
+
+    @app.post("/api/api-spec/analyze")
+    def analyze_api_spec(req: ApiSpecRequest) -> dict[str, Any]:
+        try:
+            return analyze_spec(req.content)
+        except SpecParseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/memory/search")
     def search_memory(

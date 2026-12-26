@@ -17,6 +17,14 @@ submodule itself; this file is a summary attribution.
 
 The complete MIT license text ships in `skills/_corpus/payloads/LICENSE`.
 
+## Adapted source in Decepticon Fusion
+
+### Strix
+- **Path**: `packages/decepticon-fusion/decepticon_fusion/api_spec.py` (modified)
+- **Upstream**: https://github.com/usestrix/strix at `1435efc26a73d0fcf7f8f2e572c610980716d71d`
+- **License**: Apache-2.0; text shipped in `decepticon_fusion/licenses/Strix-Apache-2.0.txt`
+- Upstream has no `NOTICE` file at that commit. See `docs/operations/source-consolidation.md`.
+
 ## Referenced (not vendored)
 
 ### h4cker

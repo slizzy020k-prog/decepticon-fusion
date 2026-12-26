@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_all
 package_dir = Path(SPECPATH)
 repo_root = package_dir.parents[1]
 entry_point = package_dir / "decepticon_fusion" / "desktop.py"
-datas = []
+datas = [(str(package_dir / "decepticon_fusion" / "licenses"), "decepticon_fusion/licenses")]
 binaries = []
 hiddenimports = []
 
