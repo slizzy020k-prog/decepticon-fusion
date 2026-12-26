@@ -31,7 +31,7 @@
 - Additive schema versioning and safe migration of legacy root-level SQLite databases; legacy source files are retained.
 - Provider token totals, estimated cost, request count, and latency summaries persist locally across restarts.
 - Atomic local ZIP backups using SQLite snapshots; restore requires a new or empty destination and checks archive paths, size limits, and database integrity.
-- Windows setup, launcher, and one-folder PyInstaller build scripts use Python 3.13.18 and locked dependencies. The manual-only Windows workflow checks focused tests, Ruff, `pip-audit`, localhost behavior, backup/restore, packaging, checksums, failure artifacts, and smoke-process cleanup. It does not publish releases or run on pushes.
+- Windows setup, launcher, and one-folder PyInstaller build scripts use Python 3.13.18 and locked dependencies. The manual-only Windows workflow checks focused tests, Ruff, `pip-audit`, localhost behavior, backup/restore, packaging, checksums, failure artifacts, and smoke-process cleanup. It does not publish releases or run on pushes; test groups run as separate jobs.
 
 ## Local commands
 
@@ -56,9 +56,11 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 - Source consolidation has started: see [docs/operations/source-consolidation.md](docs/operations/source-consolidation.md). Only the offline API-specification analyzer (from Strix) is integrated.
 - Local dashboard startup and key API routes were checked on loopback. Host-rebinding and cross-origin write requests returned 403; the dashboard returned a CSP nonce and the favicon returned 204.
 - TestClient currently emits a Starlette deprecation warning because its compatibility adapter uses `httpx`; the tests still pass.
-- The manual Windows smoke workflow passed on December 25, 2026, for code commit `37bd9e113ad6606ab39c87c39e808520289eabdb`: clean-checkout setup/status, source launch bound to `127.0.0.1:18765` with URL output, non-loopback bind rejection, Ctrl+C shutdown and port release, backup restore to a separate workspace, one-folder package build and launch on `127.0.0.1:8765`, browser-process invocation, packaged-app shutdown, and artifact upload all passed. The `decepticon-fusion-windows` artifact is available from [workflow run 51863891998](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51863891998).
-- The successful `windows-latest` job ran on Microsoft Windows Server 2025 build `10.0.26100`, not Windows 11 client. It verifies native Windows setup/package behavior but does not prove Windows 11 desktop compatibility. GitHub's hosted runner has no interactive desktop; browser-process invocation passed, but the page was not visually checked. Repeat on a Windows 11 machine or self-hosted runner before claiming Windows 11 client readiness.
-- The expanded workflow and package changes have not run on this revision. The repository's local policy requires local verification because Actions spending is limited; hosted results and artifacts remain pending until a permitted run is available.
+- Manual Windows workflow passed on December 26, 2026, for code commit `1e4ac64dd4582124a8555b7cb0c8748d7c792475` ([run 51986960904](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51986960904)): five Fusion test groups, lock check, Ruff, dependency audit, setup, loopback dashboard, backup/restore, package build and launch. The real-browser dashboard test was **skipped** on Windows (Chromium not found); it was run on Linux.
+  - Artifact `decepticon-fusion-windows` (expires January 9, 2027), zip SHA-256 `0f103830dd040004cf81281088f7f589786f6ea3e3fef9e042e3af491801acc7`.
+  - `DecepticonFusion.exe` SHA-256 `1b344bd371c57f378bb3225228089d2fb42347b7dcca1df9e27b5d38b2d9d2ff`; all 355 entries in `SHA256SUMS.txt` matched the download.
+- The runner was Windows Server, not Windows 11. Windows 11 desktop behavior is not verified.
+- Keep pytest parameter ids short: multi-megabyte test names stalled the Windows runner with no logs.
 - No live local model was installed or downloaded. Advanced model capability detection remains unverified; the Go, Rust and TypeScript suites were not run.
 - The dashboard has no account login; keep it loopback-only.
 - There is no guided first-run wizard. Users install a local provider separately and configure it from AI Models; the overview does not yet summarize the active provider/model.
@@ -66,6 +68,6 @@ The CLI also supports `status`, `init-engagement`, `memory-search`, `backup`, `r
 
 ## Remaining verification
 
-1. Run the expanded Windows workflow on a permitted Windows runner, then repeat on a Windows 11 client or self-hosted runner for desktop compatibility.
+1. Run the package on a Windows 11 client and check the dashboard by hand.
 2. Test a supported local inference server on loopback without downloading model weights as part of routine development.
 3. Continue the candidate list in the source-consolidation record, one tested capability at a time.

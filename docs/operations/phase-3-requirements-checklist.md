@@ -32,10 +32,10 @@ not yet run against this revision.
 | Settings, privacy, and storage | Partial: privacy modes, approved origins, local workspace paths, and backup creation are connected. | SIM + LOOP checks; dashboard restore is CLI-only to a new or empty destination. |
 | Local persistence, migrations, backup, and restore | Implemented with SQLite, local workspace directories, schema checks, safe archives, and CLI restore. | SIM/LOOP tests and prior WIN-SERVER backup/restore smoke. |
 | Dashboard security | Implemented loopback host checks, cross-origin write rejection, CSP, safe text insertion, and path checks. | LOOP tests; there is no account authentication, so loopback-only binding remains mandatory. |
-| Windows setup and browser launcher | Implemented with pinned Python 3.13.18, locked dependencies, loopback default, browser fallback, and Ctrl+C shutdown. | Prior WIN-SERVER setup/launch smoke; current scripts need ACTIONS-PENDING and WIN11-PENDING verification. |
+| Windows setup and browser launcher | Implemented with pinned Python 3.13.18, locked dependencies, loopback default, browser fallback, and Ctrl+C shutdown. | WIN-SERVER setup/launch smoke passed (run 51986960904); WIN11-PENDING. |
 | First-run setup wizard | Not implemented. Setup scripts install/check the pinned runtime; users configure an already installed provider through AI Models. | Script behavior is documented; guided resource/provider/model selection remains unavailable. |
-| One-folder Windows package | Implemented with PyInstaller; no model weights, Docker, or GPU drivers are bundled. | Prior WIN-SERVER package smoke on an earlier commit; current source/package must pass ACTIONS-PENDING. |
-| Windows Actions checks and artifacts | Workflow now pins Python/uv, runs focused tests, Ruff and pip-audit, localhost/backup/restore/package smoke, checksums, diagnostics uploads, and process cleanup. | ACTIONS-PENDING: do not claim this revision's workflow or artifacts passed until an actual run completes. |
+| One-folder Windows package | Implemented with PyInstaller; no model weights, Docker, or GPU drivers are bundled. | WIN-SERVER package smoke and checksums passed (run 51986960904); WIN11-PENDING. |
+| Windows Actions checks and artifacts | Workflow now pins Python/uv, runs focused tests, Ruff and pip-audit, localhost/backup/restore/package smoke, checksums, diagnostics uploads, and process cleanup. | Passed for commit `1e4ac64d` (run 51986960904). Real-browser test skipped on Windows. |
 | Offline and optional-service operation | Core runtime avoids mandatory hosted services; optional integrations remain nonessential to startup. | Code and SIM checks; fully offline dependency installation and installed optional-service lifecycle remain unverified. |
 | Windows 11 desktop readiness | Not fully verified. Hosted runner evidence is Windows Server 2025 and has no interactive desktop. | WIN11-PENDING; browser process launch is not a visual desktop check. |
 
@@ -45,5 +45,5 @@ not yet run against this revision.
 also occur before Fusion Phase 1; lint, format, types, lock, skill audit and
 skill graph pass. See `AI_HANDOVER.md`. Provider failure, timeout, recovery and
 no-fallback behaviour are covered by loopback fixtures. No real model was run.
-The Windows workflow result for a given commit is recorded on GitHub Actions;
+The Windows workflow passed for commit `1e4ac64d`;
 Windows Server results are not Windows 11 verification.
