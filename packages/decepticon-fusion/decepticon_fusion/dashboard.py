@@ -422,12 +422,21 @@ function renderModelConfiguration(models) {
 
   const modelSelect = document.getElementById('assignment-model');
   const previousModel = modelSelect.value;
+  const missingAssignment = (models.missing_role_assignments || {})[roleSelect.value];
   const modelOptions = (models.models || []).map(model => {
     const option = document.createElement('option');
     option.value = `${model.provider_name}:${model.model_id}`;
     option.textContent = `${model.provider_name} — ${model.model_id}`;
     return option;
   });
+  if (missingAssignment) {
+    const replacementPrompt = document.createElement('option');
+    replacementPrompt.value = '';
+    replacementPrompt.textContent = `Choose a replacement for ${missingAssignment}`;
+    replacementPrompt.disabled = true;
+    replacementPrompt.selected = true;
+    modelOptions.unshift(replacementPrompt);
+  }
   if (!modelOptions.length) {
     const option = document.createElement('option');
     option.value = '';
@@ -438,7 +447,9 @@ function renderModelConfiguration(models) {
   }
   modelSelect.replaceChildren(...modelOptions);
   const assignedModel = (models.role_assignments || {})[roleSelect.value] || previousModel;
-  if ((models.models || []).some(model => `${model.provider_name}:${model.model_id}` === assignedModel)) {
+  if (missingAssignment) {
+    modelSelect.value = '';
+  } else if ((models.models || []).some(model => `${model.provider_name}:${model.model_id}` === assignedModel)) {
     modelSelect.value = assignedModel;
   } else if ((models.models || []).some(model => `${model.provider_name}:${model.model_id}` === previousModel)) {
     modelSelect.value = previousModel;
@@ -498,17 +509,23 @@ function updateAssignmentContext() {
   const assignment = (modelCatalogData.role_assignments || {})[role];
   const missingAssignment = (modelCatalogData.missing_role_assignments || {})[role];
   document.getElementById('role-assignment-status').textContent = missingAssignment
-    ? `Warning: saved model ${missingAssignment} for ${role.replaceAll('_', ' ')} is not currently discovered. Rediscover models or choose an installed model.`
+    ? `Warning: saved model ${missingAssignment} for ${role.replaceAll('_', ' ')} is not currently discovered. Choose an installed replacement and save; the saved assignment will not change until then.`
     : (assignment
       ? `Saved assignment: ${assignment} · ${saved.toLocaleString()} context tokens`
       : 'No model assigned to this role yet.');
+  const saveButton = document.getElementById('assign-model');
+  saveButton.textContent = missingAssignment ? 'Replace missing assignment' : 'Save role assignment';
+  saveButton.disabled = !model;
 }
 function selectAssignedRoleModel() {
   if (!modelCatalogData) return;
   const role = document.getElementById('assignment-role').value;
   const assigned = (modelCatalogData.role_assignments || {})[role];
-  if ((modelCatalogData.models || []).some(model => `${model.provider_name}:${model.model_id}` === assigned)) {
-    document.getElementById('assignment-model').value = assigned;
+  const modelSelect = document.getElementById('assignment-model');
+  if ((modelCatalogData.missing_role_assignments || {})[role]) {
+    modelSelect.value = '';
+  } else if ((modelCatalogData.models || []).some(model => `${model.provider_name}:${model.model_id}` === assigned)) {
+    modelSelect.value = assigned;
   }
   updateAssignmentContext();
 }

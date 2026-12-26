@@ -955,6 +955,8 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
         assert 'id="assignment-context"' in page.text
         assert 'id="cancel-inference"' in page.text
         assert "missing_role_assignments" in page.text
+        assert "Choose a replacement for" in page.text
+        assert "Replace missing assignment" in page.text
 
         registered = client.post(
             "/api/models/providers",
@@ -1010,6 +1012,18 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
         assert stale_assignments == {
             "code_analysis": "loopback-fixture:small-context:3b"
         }
+        assert client.get("/api/models").json()["role_assignments"]["code_analysis"] == (
+            "loopback-fixture:small-context:3b"
+        )
+
+        available_models.append("small-context:3b")
+        restored = client.post("/api/models/providers/loopback-fixture/discover")
+        assert restored.status_code == 200
+        restored_models = client.get("/api/models").json()
+        assert restored_models["missing_role_assignments"] == {}
+        assert restored_models["role_assignments"]["code_analysis"] == (
+            "loopback-fixture:small-context:3b"
+        )
 
         assigned = client.post(
             "/api/models/assign",
