@@ -1,0 +1,192 @@
+const [port, dashboardUrl, mode, providerUrl] = process.argv.slice(2);
+if (!port || !dashboardUrl || !mode) {
+  throw new Error("usage: dashboard_models_browser.mjs PORT URL MODE [PROVIDER_URL]");
+}
+
+const targetsUrl = `http://127.0.0.1:${port}/json/list`;
+const response = await fetch(targetsUrl);
+if (!response.ok) throw new Error(`DevTools target list returned HTTP ${response.status}`);
+const targets = await response.json();
+const target = targets.find((item) => item.type === "page");
+if (!target) throw new Error("Chromium has no page target");
+
+const socket = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => {
+  socket.addEventListener("open", resolve, {once: true});
+  socket.addEventListener("error", reject, {once: true});
+});
+let nextId = 0;
+const pending = new Map();
+socket.addEventListener("message", (event) => {
+  const message = JSON.parse(event.data);
+  if (!message.id) return;
+  const request = pending.get(message.id);
+  if (!request) return;
+  pending.delete(message.id);
+  if (message.error) request.reject(new Error(message.error.message));
+  else request.resolve(message.result);
+});
+
+function command(method, params = {}) {
+  const id = ++nextId;
+  return new Promise((resolve, reject) => {
+    pending.set(id, {resolve, reject});
+    socket.send(JSON.stringify({id, method, params}));
+  });
+}
+
+async function evaluate(expression) {
+  const result = await command("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+    userGesture: true,
+  });
+  if (result.exceptionDetails) {
+    throw new Error(result.result.exception?.description || result.exceptionDetails.text);
+  }
+  return result.result.value;
+}
+
+async function waitFor(expression, description) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (await evaluate(expression)) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const state = await evaluate(
+    `JSON.stringify({url: location.href, status: document.querySelector('#role-assignment-status')?.textContent, ` +
+      `appStatus: document.querySelector('#app-status')?.textContent, ` +
+      `model: document.querySelector('#assignment-model')?.value, ` +
+      `models: document.querySelector('#models-json')?.textContent})`,
+  );
+  throw new Error(`Timed out waiting for ${description}; page state: ${state}`);
+}
+
+async function click(selector) {
+  const clicked = await evaluate(
+    `(() => { const node = document.querySelector(${JSON.stringify(selector)}); ` +
+      `if (!node || node.disabled) return false; node.click(); return true; })()`,
+  );
+  if (!clicked) throw new Error(`Could not click enabled control ${selector}`);
+}
+
+async function setValue(selector, value) {
+  const updated = await evaluate(
+    `(() => { const node = document.querySelector(${JSON.stringify(selector)}); ` +
+      `if (!node) return false; node.value = ${JSON.stringify(value)}; ` +
+      `node.dispatchEvent(new Event('input', {bubbles:true})); ` +
+      `node.dispatchEvent(new Event('change', {bubbles:true})); return true; })()`,
+  );
+  if (!updated) throw new Error(`Could not set control ${selector}`);
+}
+
+await command("Page.enable");
+await command("Runtime.enable");
+await command("Page.navigate", {url: dashboardUrl});
+await waitFor(
+  `location.origin === new URL(${JSON.stringify(dashboardUrl)}).origin && ` +
+    `location.pathname === '/' && document.readyState === 'complete'`,
+  "dashboard page load",
+);
+await click('.nav-btn[data-page="models"]');
+await waitFor("document.querySelector('#models').classList.contains('active')", "AI Models page");
+
+if (mode === "setup") {
+  if (!providerUrl) throw new Error("setup mode requires a loopback provider URL");
+  await setValue("#prov-name", "loopback-fixture");
+  await setValue("#prov-kind", "ollama");
+  await setValue("#prov-url", providerUrl);
+  await click("#add-provider");
+  await waitFor(
+    "Array.from(document.querySelector('#discover-provider').options).some(o => o.value === 'loopback-fixture')",
+    "configured provider in discovery selector",
+  );
+
+  await click("#discover-models");
+  await waitFor(
+    "document.querySelectorAll('#discovered-model-details tbody tr').length === 2",
+    "discovered model capability rows",
+  );
+  const discovered = await evaluate(
+    `Array.from(document.querySelectorAll('#discovered-model-details tbody tr')).map(row => ` +
+      `Array.from(row.cells).map(cell => cell.textContent))`,
+  );
+  const large = discovered.find((row) => row[1] === "fixture-model:7b");
+  const small = discovered.find((row) => row[1] === "small-context:3b");
+  if (!large || large[2] !== "16,384" || large[3] !== "completion, tools, json" ||
+      large[4] !== "Yes" || large[5] !== "Yes") {
+    throw new Error(`large-model capabilities were not displayed correctly: ${JSON.stringify(large)}`);
+  }
+  if (!small || small[2] !== "2,048") {
+    throw new Error(`small-model context window was not displayed: ${JSON.stringify(small)}`);
+  }
+
+  await setValue("#assignment-role", "defensive_security");
+  await setValue("#assignment-model", "loopback-fixture:fixture-model:7b");
+  let limits = await evaluate(
+    `({maximum: document.querySelector('#assignment-context').max, ` +
+      `value: document.querySelector('#assignment-context').value})`,
+  );
+  if (limits.maximum !== "8192" || limits.value !== "4096") {
+    throw new Error(`large-model role limits were incorrect: ${JSON.stringify(limits)}`);
+  }
+  await setValue("#assignment-context", "8192");
+  await click("#assign-model");
+  await waitFor(
+    "document.querySelector('#role-assignment-status').textContent.includes('Saved assignment: loopback-fixture:fixture-model:7b')",
+    "saved large-model role assignment",
+  );
+
+  await setValue("#assignment-model", "loopback-fixture:small-context:3b");
+  limits = await evaluate(
+    `({maximum: document.querySelector('#assignment-context').max, ` +
+      `value: document.querySelector('#assignment-context').value})`,
+  );
+  if (limits.maximum !== "2048" || limits.value !== "2048") {
+    throw new Error(`context was not clamped to the small model: ${JSON.stringify(limits)}`);
+  }
+  await click("#assign-model");
+  await waitFor(
+    "document.querySelector('#role-assignment-status').textContent.includes('Saved assignment: loopback-fixture:small-context:3b')",
+    "saved small-model role assignment",
+  );
+  console.log(JSON.stringify({assignment: "loopback-fixture:small-context:3b", limits}));
+} else if (mode === "restart-check") {
+  if (!providerUrl) throw new Error("restart-check mode requires the loopback provider URL");
+  await waitFor(
+    "document.querySelector('#role-assignment-status').textContent.includes('Warning: saved model loopback-fixture:small-context:3b')",
+    "saved-model warning after dashboard restart",
+  );
+  const warning = await evaluate(
+    `({message: document.querySelector('#role-assignment-status').textContent, ` +
+      `replacementButton: document.querySelector('#assign-model').textContent})`,
+  );
+  if (warning.replacementButton !== "Replace missing assignment") {
+    throw new Error(`restart did not offer a model replacement: ${JSON.stringify(warning)}`);
+  }
+  await click("#discover-models");
+  await waitFor(
+    "Array.from(document.querySelector('#assignment-model').options).some(o => o.value === 'loopback-fixture:small-context:3b')",
+    "rediscovered saved model after dashboard restart",
+  );
+  await waitFor(
+    "document.querySelector('#role-assignment-status').textContent.includes('Saved assignment: loopback-fixture:small-context:3b')",
+    "saved role indicator after rediscovery",
+  );
+  const state = await evaluate(
+    `({assignment: document.querySelector('#assignment-model').value, ` +
+      `context: document.querySelector('#assignment-context').value, ` +
+      `maximum: document.querySelector('#assignment-context').max, ` +
+      `status: document.querySelector('#role-assignment-status').textContent})`,
+  );
+  console.log(JSON.stringify({
+    warning: warning.message,
+    replacement_button: warning.replacementButton,
+    ...state,
+  }));
+} else {
+  throw new Error(`unknown mode: ${mode}`);
+}
+
+socket.close();

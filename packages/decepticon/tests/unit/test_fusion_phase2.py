@@ -6,8 +6,10 @@ import asyncio
 import http.client
 import json
 import logging
+import shutil
 import socket
 import sqlite3
+import subprocess
 import threading
 import time
 import zipfile
@@ -1101,6 +1103,226 @@ def test_dashboard_discovers_local_models_assigns_roles_and_persists_context(tmp
         assert models_after_restart["role_context_tokens"]["defensive_security"] == 8192
     finally:
         reopened.close()
+
+
+def test_dashboard_model_controls_in_real_browser_and_after_restart(tmp_path: Path) -> None:
+    chromium = shutil.which("chromium")
+    node = shutil.which("node")
+    if chromium is None or node is None:
+        pytest.skip("real-browser model-control test requires local Chromium and Node.js")
+    websocket_check = subprocess.run(
+        [node, "-e", "if (typeof WebSocket !== 'function') process.exit(1)"],
+        capture_output=True,
+        check=False,
+    )
+    if websocket_check.returncode != 0:
+        pytest.skip("real-browser model-control test requires Node.js with built-in WebSocket")
+
+    available_models = ["fixture-model:7b", "small-context:3b"]
+    provider_requests: list[str] = []
+
+    class _ModelHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            provider_requests.append(f"GET {self.path}")
+            if self.path != "/api/tags":
+                self.send_error(404)
+                return
+            body = json.dumps(
+                {"models": [{"name": name, "size": 1234} for name in available_models]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:  # noqa: N802
+            provider_requests.append(f"POST {self.path}")
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            model = payload.get("model")
+            if self.path != "/api/show" or model not in available_models:
+                self.send_error(404)
+                return
+            body = json.dumps(
+                {
+                    "capabilities": ["completion", "tools", "json"],
+                    "model_info": {
+                        "llama.context_length": (
+                            16384 if model == "fixture-model:7b" else 2048
+                        )
+                    },
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    model_server = ThreadingHTTPServer(("127.0.0.1", 0), _ModelHandler)
+    model_thread = threading.Thread(target=model_server.serve_forever, daemon=True)
+    model_thread.start()
+    workspace = tmp_path / "dashboard-model-controls-browser"
+    browser_profile = tmp_path / "dashboard-model-controls-chromium"
+    browser_profile.mkdir()
+    browser = subprocess.Popen(
+        [
+            chromium,
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--remote-allow-origins=*",
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={browser_profile}",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    dashboard_server: Any | None = None
+    dashboard_thread: threading.Thread | None = None
+    cp: DecepticonFusionControlPlane | None = None
+    reopened: DecepticonFusionControlPlane | None = None
+
+    def start_dashboard(
+        control_plane: DecepticonFusionControlPlane,
+    ) -> tuple[Any, threading.Thread, str]:
+        import uvicorn
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(128)
+        address = listener.getsockname()
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_dashboard_app(control_plane),
+                host="127.0.0.1",
+                port=address[1],
+                log_level="critical",
+                access_log=False,
+            )
+        )
+        thread = threading.Thread(
+            target=server.run,
+            kwargs={"sockets": [listener]},
+            daemon=True,
+        )
+        thread.start()
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            if not thread.is_alive():
+                raise RuntimeError("dashboard server exited before becoming ready")
+            time.sleep(0.01)
+        if not server.started:
+            server.should_exit = True
+            thread.join(timeout=2)
+            raise RuntimeError("dashboard server did not become ready")
+        return server, thread, f"http://127.0.0.1:{address[1]}"
+
+    def stop_dashboard(server: Any, thread: threading.Thread) -> None:
+        server.should_exit = True
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "dashboard server did not stop"
+
+    try:
+        devtools_port_file = browser_profile / "DevToolsActivePort"
+        deadline = time.monotonic() + 10
+        while not devtools_port_file.exists() and time.monotonic() < deadline:
+            if browser.poll() is not None:
+                raise RuntimeError(f"Chromium exited with status {browser.returncode}")
+            time.sleep(0.05)
+        assert devtools_port_file.exists(), "Chromium did not open its local DevTools port"
+        devtools_port = int(devtools_port_file.read_text().splitlines()[0])
+        cp = DecepticonFusionControlPlane(workspace, resource_profile=ResourceProfileName.LITE)
+        dashboard_server, dashboard_thread, dashboard_url = start_dashboard(cp)
+        provider_url = f"http://127.0.0.1:{model_server.server_address[1]}"
+        browser_driver = Path(__file__).with_name("dashboard_models_browser.mjs")
+
+        setup = subprocess.run(
+            [node, str(browser_driver), str(devtools_port), dashboard_url, "setup", provider_url],
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+        assert setup.returncode == 0, f"browser setup failed:\n{setup.stdout}\n{setup.stderr}"
+        assert json.loads(setup.stdout)["assignment"] == (
+            "loopback-fixture:small-context:3b"
+        )
+        assert provider_requests == [
+            "GET /api/tags",
+            "POST /api/show",
+            "POST /api/show",
+        ]
+
+        stop_dashboard(dashboard_server, dashboard_thread)
+        dashboard_server = dashboard_thread = None
+        cp.close()
+        cp = None
+        reopened = DecepticonFusionControlPlane(
+            workspace,
+            resource_profile=ResourceProfileName.LITE,
+        )
+        dashboard_server, dashboard_thread, restarted_url = start_dashboard(reopened)
+        restart_check = subprocess.run(
+            [
+                node,
+                str(browser_driver),
+                str(devtools_port),
+                restarted_url,
+                "restart-check",
+                provider_url,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert restart_check.returncode == 0, (
+            f"browser restart check failed:\n{restart_check.stdout}\n{restart_check.stderr}"
+        )
+        restart_state = json.loads(restart_check.stdout)
+        assert restart_state["warning"] == (
+            "Warning: saved model loopback-fixture:small-context:3b for defensive security "
+            "is not currently discovered. Choose an installed replacement and save; the "
+            "saved assignment will not change until then."
+        )
+        assert restart_state["replacement_button"] == "Replace missing assignment"
+        assert restart_state["assignment"] == "loopback-fixture:small-context:3b"
+        assert restart_state["context"] == restart_state["maximum"] == "2048"
+        assert restart_state["status"] == (
+            "Saved assignment: loopback-fixture:small-context:3b · 2,048 context tokens"
+        )
+        assert provider_requests == [
+            "GET /api/tags",
+            "POST /api/show",
+            "POST /api/show",
+        ] * 2
+    finally:
+        if dashboard_server is not None and dashboard_thread is not None:
+            stop_dashboard(dashboard_server, dashboard_thread)
+        if cp is not None:
+            cp.close()
+        if reopened is not None:
+            reopened.close()
+        browser.terminate()
+        try:
+            browser.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            browser.kill()
+            browser.wait(timeout=5)
+        model_server.shutdown()
+        model_server.server_close()
+        model_thread.join(timeout=5)
 
 
 def test_workspace_backup_restores_without_overwriting_and_rejects_traversal(tmp_path: Path) -> None:
