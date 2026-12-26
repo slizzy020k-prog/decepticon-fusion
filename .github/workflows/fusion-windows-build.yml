@@ -7,6 +7,46 @@ permissions:
   contents: read
 
 jobs:
+  # One job per test group: a stalled group is identifiable and does not block
+  # the package build.
+  windows-tests:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      UV_PYTHON: '3.13.18'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: runtime
+            tests: packages/decepticon/tests/unit/test_fusion_phase2.py -k "not real_browser"
+          - group: browser
+            tests: packages/decepticon/tests/unit/test_fusion_phase2.py -k real_browser
+          - group: api-spec
+            tests: packages/decepticon/tests/unit/test_fusion_api_spec.py
+          - group: provider-failures
+            tests: packages/decepticon/tests/unit/test_fusion_provider_failures.py
+          - group: knowledge
+            tests: packages/decepticon/tests/unit/test_fusion_knowledge.py
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: '0.13.14'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      # actions/setup-python has no Windows build of 3.13.18; uv provides it,
+      # the same way scripts/setup-fusion-windows.ps1 does on a user's machine.
+      - name: Install Python 3.13.18
+        shell: pwsh
+        run: uv python install 3.13.18
+      - name: Fusion tests (${{ matrix.group }})
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          uv run --locked --project packages/decepticon-fusion `
+            --with pytest==9.0.3 --with pytest-timeout==2.4.0 --with httpx==0.28.1 `
+            pytest -v -rs --timeout=90 --timeout-method=thread ${{ matrix.tests }}
   windows-smoke:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -24,20 +64,13 @@ jobs:
       - name: Install Python 3.13.18
         shell: pwsh
         run: uv python install 3.13.18
-      - name: Verify locked environment and Fusion tests
-        timeout-minutes: 8
+      - name: Verify lock and lint
         shell: pwsh
         run: |
           $diagnostics = Join-Path $env:RUNNER_TEMP 'fusion-windows-diagnostics'
           New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
           uv --version 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tool-versions.log')
-          uv run --no-project --python 3.13.18 python --version 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'tool-versions.log') -Append
           uv lock --check 2>&1 | Tee-Object -FilePath (Join-Path $diagnostics 'lock-check.log')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --locked --project packages/decepticon-fusion `
-            --with pytest==9.0.3 --with pytest-timeout==2.4.0 --with httpx==0.28.1 `
-            pytest -v --timeout=90 --timeout-method=thread packages/decepticon/tests/unit/test_fusion_phase2.py packages/decepticon/tests/unit/test_fusion_api_spec.py packages/decepticon/tests/unit/test_fusion_provider_failures.py packages/decepticon/tests/unit/test_fusion_knowledge.py 2>&1 |
-            Tee-Object -FilePath (Join-Path $diagnostics 'fusion-tests.log')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --locked --project packages/decepticon-fusion `
             --with ruff==0.15.14 `
