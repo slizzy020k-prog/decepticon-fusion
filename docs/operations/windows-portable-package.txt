@@ -15,6 +15,30 @@ Install
 5. Install and start a local inference provider separately if you want model
    features. Configure its local endpoint from AI Models. Fusion does not
    download model files.
+6. To collect a diagnostic report, close Fusion and run PowerShell 7 from the
+   extracted folder:
+
+       .\COLLECT_DIAGNOSTICS.ps1
+
+   The report is written to
+   Documents\DecepticonFusionDiagnostics\fusion-diagnostics-<timestamp>.md.
+   It records Windows, CPU, RAM, GPU, startup/shutdown, local database checks,
+   synthetic retrieval timings, and sampled peak resource use. It does not
+   read user Knowledge Base documents or save generated model output.
+7. To opt in to local model measurements, assign models that you installed
+   yourself in Fusion. Then run:
+
+       .\COLLECT_DIAGNOSTICS.ps1 -RunLocalBenchmarks
+
+   This sends one fixed benign prompt to the already-assigned loopback chat
+   model and runs synthetic retrieval with the already-assigned local embedding
+   model, when configured. It never downloads or changes model weights. If the
+   roles are not assigned to enabled loopback models, those measurements are
+   reported as not run.
+8. Review the Markdown report before sharing it. It does not include prompts,
+   user documents, credentials, provider URLs, or model responses. Physical
+   Windows 11 / RTX 3050 qualification remains pending until the report and the
+   full acceptance results are reviewed.
 
 Workspace and removal
 ---------------------

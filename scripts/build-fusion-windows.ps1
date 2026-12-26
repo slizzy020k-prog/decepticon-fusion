@@ -60,6 +60,10 @@ try {
         @{
             Source = Join-Path $repository 'docs\operations\fusion-windows-v0.1.0-release-notes.md'
             Destination = 'RELEASE_NOTES.txt'
+        },
+        @{
+            Source = Join-Path $repository 'scripts\collect-fusion-windows-diagnostics.ps1'
+            Destination = 'COLLECT_DIAGNOSTICS.ps1'
         }
     )
     foreach ($item in $contents) {

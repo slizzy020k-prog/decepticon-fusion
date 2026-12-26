@@ -677,6 +677,7 @@ def evaluate_retrieval(
         ]
         indexing_ms = (time.perf_counter() - indexing_started) * 1000
         embedding_index_ms: float | None = None
+        embedding_chunks: int | None = None
         if embed is not None:
             if not embed_model:
                 raise KnowledgeError(
@@ -693,6 +694,7 @@ def evaluate_retrieval(
                     status["embed_error"]
                     or "Synthetic evaluation documents were not fully embedded"
                 )
+            embedding_chunks = int(status["embedded_chunks"])
 
         results = []
         query_latencies_ms = []
@@ -730,6 +732,12 @@ def evaluate_retrieval(
                 "synthetic_indexing_ms": round(indexing_ms, 3),
                 "embedding_index_ms": (
                     round(embedding_index_ms, 3) if embedding_index_ms is not None else None
+                ),
+                "embedding_chunks": embedding_chunks,
+                "embedding_chunks_per_second": (
+                    round(embedding_chunks / (embedding_index_ms / 1000), 3)
+                    if embedding_chunks is not None and embedding_index_ms
+                    else None
                 ),
                 "retrieval_query_latency_ms": [round(value, 3) for value in query_latencies_ms],
                 "retrieval_average_ms": round(average_query_ms, 3),

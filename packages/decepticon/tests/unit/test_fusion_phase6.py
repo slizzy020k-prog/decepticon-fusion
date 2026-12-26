@@ -258,6 +258,8 @@ def test_retrieval_evaluation_uses_only_synthetic_temporary_documents(tmp_path: 
     assert semantic_report["benchmark"]["embedding_status"] == "measured"
     assert semantic_report["benchmark"]["provider"] == "synthetic-local-embedder"
     assert semantic_report["benchmark"]["embedding_index_ms"] is not None
+    assert semantic_report["benchmark"]["embedding_chunks"] > 0
+    assert semantic_report["benchmark"]["embedding_chunks_per_second"] is not None
 
     cp = DecepticonFusionControlPlane(tmp_path / "workspace")
     try:
@@ -595,6 +597,12 @@ def test_local_model_benchmark_measures_loopback_stream_and_rejects_remote(
 def test_windows_acceptance_script_records_reported_package_checks() -> None:
     repository = Path(__file__).resolve().parents[4]
     script = (repository / "scripts" / "verify-fusion-windows.ps1").read_text(encoding="utf-8")
+    diagnostics = (
+        repository / "scripts" / "collect-fusion-windows-diagnostics.ps1"
+    ).read_text(encoding="utf-8")
+    package_builder = (repository / "scripts" / "build-fusion-windows.ps1").read_text(
+        encoding="utf-8"
+    )
     workflow = (repository / ".github" / "workflows" / "fusion-windows-build.yml").read_text(
         encoding="utf-8"
     )
@@ -611,3 +619,9 @@ def test_windows_acceptance_script_records_reported_package_checks() -> None:
     assert "windows-acceptance-report.md" in workflow
     assert "group: phase6" in workflow
     assert "test_fusion_phase6.py" in workflow
+    assert "PENDING LOCAL VALIDATION" in diagnostics
+    assert "time_to_first_token_ms" in diagnostics
+    assert "tokens_per_second" in diagnostics
+    assert "embedding_chunks_per_second" in diagnostics
+    assert "COLLECT_DIAGNOSTICS.ps1" in package_builder
+    assert "Run packaged diagnostics without local model inference" in workflow
