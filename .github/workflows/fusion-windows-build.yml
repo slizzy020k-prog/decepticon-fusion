@@ -302,8 +302,8 @@ jobs:
           test -f "$checksums"
           (cd "$package" && sha256sum -c "$checksums")
 
-          package_version="$(sed -n 's/^package_version=//p' "$build_info")"
-          source_commit="$(sed -n 's/^source_commit=//p' "$build_info")"
+          package_version="$(sed -n 's/^package_version=//p' "$build_info" | tr -d '\r')"
+          source_commit="$(sed -n 's/^source_commit=//p' "$build_info" | tr -d '\r')"
           tag_version="${RELEASE_TAG#v}"
           if [[ "$package_version" != "$tag_version" ]]; then
             echo "Release tag version does not match the packaged Fusion version." >&2
