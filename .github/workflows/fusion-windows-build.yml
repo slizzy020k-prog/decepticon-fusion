@@ -25,6 +25,7 @@ jobs:
         shell: pwsh
         run: uv python install 3.13.18
       - name: Verify locked environment and Fusion tests
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $diagnostics = Join-Path $env:RUNNER_TEMP 'fusion-windows-diagnostics'
