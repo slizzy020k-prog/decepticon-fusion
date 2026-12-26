@@ -1,6 +1,6 @@
 # Decepticon Fusion
 
-**Decepticon Fusion** is a unified, privacy-first AI penetration testing and security research platform built on **Decepticon** as the primary control plane, CLI, and scope-enforcement authority, integrating capabilities from **ShadowClaw**, **PentestAgent**, **ARTEX**, and **Shannon**.
+**Decepticon Fusion** is a unified, privacy-first security assessment and defensive research platform built on **Decepticon** as the primary control plane, CLI, and scope-enforcement authority, with compatible capabilities reviewed from **ShadowClaw**, **PentestAgent**, **ARTEX**, **Shannon**, and **Strix**.
 
 > See [AI_HANDOVER.md](AI_HANDOVER.md) for the full technical handover, [docs/architecture/decepticon-fusion-integration.md](docs/architecture/decepticon-fusion-integration.md) for the capability matrix, and [LICENSING_REPORT.md](LICENSING_REPORT.md) for upstream provenance and AGPL-3.0 isolation boundaries.
 
@@ -9,14 +9,18 @@ The maintained Phase 3 implementation and evidence checklist is in
 See [local inference compatibility](docs/operations/local-inference-compatibility.md)
 for supported provider boundaries and unverified runtimes.
 
-Which upstream source is included, excluded or still pending is recorded in
-[docs/operations/source-consolidation.md](docs/operations/source-consolidation.md).
+Which upstream source is reused, adapted, kept behind a service boundary or
+excluded is recorded in the [source-level consolidation report](docs/operations/source-consolidation.md)
+and [licensing report](LICENSING_REPORT.md).
 Review an API specification offline with
 `decepticon-fusion analyze-api-spec <file>` or from **Asset Intelligence**.
 
-The **Knowledge Base** imports your own documents for local search, cited
-answers and log triage; see the
-[Phase 4 capability matrix](docs/operations/phase-4-capability-matrix.md).
+The **Knowledge Base** imports your own text documents for local hybrid search,
+cited answers, defensive log analysis, Python source review, secure-coding
+guidance and CVSS scoring. Dataset imports are manual and licences must be
+checked with the publisher. See the
+[capability matrix](docs/operations/phase-4-capability-matrix.md) and
+[local model acceptance guide](docs/operations/local-model-acceptance.md).
 
 ## What This Project Does
 
@@ -46,6 +50,10 @@ answers and log triage; see the
   - Local SQLite state, additive schema migration, workspace backups, and restore into a new or empty directory.
   - Exports **Markdown**, **JSON**, and **SARIF 2.1.0** reports linked to SHA-256 verified evidence.
   - Dashboard restore, PDF export, interactive asset graph rendering, and per-token inference speed are not available; restore is supported by the CLI.
+- **Defensive Knowledge Base** (`decepticon_fusion.knowledge`, `decepticon_fusion.source_analysis`):
+  - Manual text import, dataset provenance and quality warnings, local SQLite FTS5, optional local embeddings, bounded hybrid retrieval, cited references and resumable vector indexing.
+  - Offline Python AST checks, security-log heuristics, secure-coding/remediation suggestions and deterministic CVSS 3.0/3.1 scoring.
+  - Imported material is untrusted data. Fusion does not execute it, train models, alter weights, or automatically download datasets or model files.
 
 ## Quick Start
 
@@ -66,4 +74,4 @@ Build the one-folder Windows package on Windows 11 with:
 .\scripts\build-fusion-windows.ps1
 ```
 
-The [Windows workflow run of December 26, 2026](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51986960904) tested, built and launched the package on a hosted Windows Server runner; Windows 11 desktop behavior is not yet verified. The manual-only workflow at `.github/workflows/fusion-windows-build.yml` now runs the focused Fusion tests, Ruff, a dependency audit, loopback and backup/restore checks, package build/smoke, checksums, and diagnostic artifact retention. For CLI, backups, restore, optional WSL2/Docker services, and local test commands, see [docs/operations/decepticon-fusion-deployment.md](docs/operations/decepticon-fusion-deployment.md). For main-only development and repository boundaries, see [AGENTS.md](AGENTS.md) and [GOAL.md](GOAL.md).
+The [Windows workflow run of December 26, 2026](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51986960904) tested, built and launched the earlier package on a hosted Windows Server runner; Windows 11 desktop behavior is not yet verified. The manual-only workflow at `.github/workflows/fusion-windows-build.yml` now includes the Phase 5 test group and is configured to package a versioned portable ZIP with per-file checksums, a ZIP checksum, exact source commit, installation instructions and third-party notices. It extracts the ZIP and verifies every packaged file against the checksum manifest before upload. An optional release job can publish those verified assets only when a maintainer manually enables release publishing and supplies a new exact version tag; no push triggers a release. This updated workflow still needs an exact-head Windows run. For CLI, backups, restore, optional WSL2/Docker services, and local test commands, see [docs/operations/decepticon-fusion-deployment.md](docs/operations/decepticon-fusion-deployment.md). For main-only development and repository boundaries, see [AGENTS.md](AGENTS.md) and [GOAL.md](GOAL.md).

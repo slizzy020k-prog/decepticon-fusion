@@ -1,0 +1,50 @@
+DECEPTICON FUSION — PORTABLE WINDOWS PACKAGE
+
+Install
+-------
+1. Extract the ZIP to a user-writable folder. Do not run the executable from
+   inside the compressed ZIP.
+2. Keep the extracted DecepticonFusion folder and its sibling SHA256SUMS.txt
+   together. The folder contains INSTALL.txt, THIRD_PARTY_NOTICES.txt and
+   BUILD-INFO.txt.
+3. Verify the ZIP against its .sha256 sidecar before extraction, then verify the
+   files against SHA256SUMS.txt before first launch.
+4. Run DecepticonFusion.exe from the extracted folder. It serves the dashboard
+   on loopback and prints the local URL. The app does not require Replit, a
+   hosted service, or a login.
+5. Install and start a local inference provider separately if you want model
+   features. Configure its local endpoint from AI Models. Fusion does not
+   download model files.
+
+Workspace and removal
+---------------------
+The default operational workspace is
+%LOCALAPPDATA%\DecepticonFusion and is separate from the extracted app folder.
+Removing the app folder does not delete workspace data. Back up the workspace
+before removing or moving it. To remove workspace data, close Fusion first and
+delete that workspace explicitly; backups remain separate copies.
+
+Known limitations
+-----------------
+- Windows 11 client behavior must be confirmed on the target machine; a hosted
+  Windows Server workflow is not equivalent to a Windows 11 desktop.
+- No model weights or datasets are included. Local providers manage model
+  loading, GPU offload, memory use and GGUF support.
+- Fusion has not been performance-qualified on an RTX 3050. CPU-only operation
+  is supported through a local provider, but speed depends on that provider.
+- The Knowledge Base imports text manually, treats imported documents as
+  untrusted data and does not train models or modify weights.
+- Dataset licences are not verified automatically. Check each publisher's
+  terms before importing or redistributing a dataset.
+- ARTEX and Shannon workers are optional and are not needed for the local
+  dashboard. Their live service interoperability is not verified by this
+  package.
+
+Build identity and licensing
+----------------------------
+The versioned ZIP name and BUILD-INFO.txt identify the Fusion package version
+and exact source commit used to build this package.
+THIRD_PARTY_NOTICES.txt lists adapted source and applicable licence notices.
+Strix's full Apache-2.0 licence is inside
+DecepticonFusion\_internal\decepticon_fusion\licenses when produced by
+PyInstaller.

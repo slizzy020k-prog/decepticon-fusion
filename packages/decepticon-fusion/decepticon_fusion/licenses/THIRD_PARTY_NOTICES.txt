@@ -1,0 +1,21 @@
+Decepticon Fusion Third-Party Notices
+
+Decepticon Fusion is licensed under Apache-2.0. See the repository LICENSE.
+
+Adapted source:
+
+1. Strix (Apache-2.0), commit 1435efc26a73d0fcf7f8f2e572c610980716d71d:
+   - strix/utils/api_spec.py: offline API-specification analysis, adapted to
+     Fusion's parser and dashboard contracts.
+   - strix/report/sarif.py: stable source-location fingerprint approach,
+     adapted to Fusion's finding contract.
+   The full Strix Apache-2.0 licence is included as Strix-Apache-2.0.txt.
+
+2. Decepticon (Apache-2.0), commit 95f643a56c3a04b01cdb5fa611e3a13c9c174599:
+   - packages/decepticon/decepticon/tools/reporting/cvss.py: deterministic
+     CVSS 3.0/3.1 scoring functions adapted without its LangChain tool wrapper.
+   The repository LICENSE contains the applicable Apache-2.0 licence text.
+
+No ARTEX or Shannon AGPL-3.0 source is included. No datasets or model weights
+are included. Individual Knowledge Base dataset licences are not verified by
+this notice; check with each publisher before importing or redistributing data.

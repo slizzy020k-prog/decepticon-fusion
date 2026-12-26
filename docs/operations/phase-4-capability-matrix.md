@@ -1,34 +1,57 @@
 # Phase 4 capability matrix: local knowledge and defensive research
 
-Evidence labels: **SIM** unit test on synthetic data; **LOOP** loopback fake
-provider or dashboard; **BROWSER** manual headless Chromium check on Linux.
-No real model, real dataset or Windows 11 run is claimed.
+This Phase 4 matrix is maintained through Phase 5. The detailed six-framework
+source paths, licence decisions, module dependencies, integration methods and
+limits are in the [source consolidation report](source-consolidation.md).
 
-| Capability | State | Evidence | Limits |
+Evidence labels:
+
+- **SIM** — synthetic fixtures and deterministic unit tests.
+- **LOOP** — loopback-only fake local provider / dashboard tests.
+- **UI** — local dashboard route and browser-preview check.
+- **LIVE** — real local inference or Windows 11 hardware run.
+
+No **LIVE** real-model, real-dataset, Windows 11 or RTX 3050 result is claimed.
+
+| Capability | Status and destination | Tests / runtime evidence | Limits |
 |---|---|---|---|
-| Dataset catalogue | Implemented: references only | BROWSER | Selection from shramos/Awesome-Cybersecurity-Datasets; links not re-checked and may be dead. |
-| Licensing and provenance | Implemented: licence, source URL, import time, SHA-256 per file | SIM | All catalogue licences are unverified. Licence text you enter is not checked. Nothing is redistributed. |
-| Manual import | Implemented (CLI and dashboard), 5 MiB text files | SIM, LOOP, BROWSER | One file at a time; no PDF, Office or archive formats. |
-| Quality validation | Implemented: format, duplicates, secrets, instruction-like text; refuses binaries, private keys, obvious credential or payload lists | SIM | Heuristic. It cannot reliably recognise every harmful or licensed corpus. |
-| Local indexing and keyword search | Implemented: SQLite FTS5 | SIM | Up to 50,000 chunks. |
-| Embeddings and semantic search | Implemented: assigned local model, flat SQLite vector index, fused with keyword ranking | LOOP | No model is bundled. Without one, search is keyword only. |
-| Cited RAG answers | Implemented: local provider only; invented citation numbers are flagged | LOOP | A valid citation number does not prove the source supports the sentence. |
-| Untrusted-document handling | Implemented: delimited sources, directive filtering, no tool execution | SIM | Prompt injection cannot be fully prevented; answers are advisory. |
-| Threat classification and log analysis | Implemented: rule-based, repeated sign-in failures by IPv4 | SIM, BROWSER | Triage heuristics only; no correlation over time windows. |
-| Secure coding and remediation guidance | Implemented: eight built-in topics | SIM | Short starting points, not a full standard. |
-| Model evaluation | Implemented: ten synthetic fixtures for rules or a local model | SIM | Smoke test only; model path not run against a real model. |
-| Storage, progress, deletion | Implemented | LOOP, BROWSER | Older backups still contain deleted data. |
-| Training or weight changes | Not implemented, by design | | |
-| Automatic dataset download | Not implemented, by design | | |
+| Dataset catalogue | Implemented in `knowledge_catalog.py`; dashboard shows references only | SIM, UI | The catalogue repository has no licence notice; links may be stale. Catalogue entries and dataset licences are marked unverified. |
+| Licence and provenance tracking | Import stores operator-entered licence claim, source URL, import time and SHA-256; duplicate content across datasets is warned while separate provenance is retained | SIM, LOOP | The app does not verify publisher terms. It does not fetch source links or redistribute a dataset. |
+| Manual import and quality validation | Dashboard and CLI accept one bounded UTF-8 text document at a time; validates text formats, size, secrets, instruction-like text, duplicates, executable/binary markers and obvious credential/payload lists | SIM, UI | Heuristic filters cannot identify every unsafe or restricted corpus. PDF, Office and archive ingestion are unsupported. |
+| Local metadata and keyword index | SQLite metadata and FTS5; maximum 50,000 chunks and 5 MiB per imported document | SIM, LOOP | The catalogue is not downloaded. Local workspace data is excluded from Git. |
+| Embedding configuration and progress | An explicitly assigned local `embeddings` model; batches of 16, maximum 4,096 vector dimensions; persisted counts report complete, pending, failed or interrupted state | LOOP, SIM | No model is bundled. Local provider must support its embedding endpoint. A compatible model is not automatically selected or downloaded. |
+| Hybrid / semantic search | SQLite BM25 keyword retrieval fused with cosine-vector rank using reciprocal-rank fusion; semantic vector reads are streamed in batches | SIM, LOOP; bounded 1,500-vector memory regression | Flat vector scan is capped at 50,000 chunks; no large-corpus speed benchmark is claimed. |
+| Cited local RAG answers | Local model only, numbered source blocks and source metadata with dataset, document, line range and hash; invalid/missing citations are labelled | LOOP | Citation numbers only identify a source. They do not prove that the passage entails each claim; verify it manually. |
+| Untrusted-document handling | Imported text is redacted, bounded and delimited; instruction-like text is treated as data; no tool execution, model training, or weight modification | SIM, LOOP | Prompt injection cannot be fully prevented. Answers remain advisory and local models may ignore instructions. |
+| Defensive Python source review | `source_analysis.py` parses bounded Python text with the standard-library AST and returns CWE-tagged heuristic findings plus human-review suggestions | SIM, LOOP, UI | Python only. It never imports, executes, stores or changes the file. Rules can miss issues or produce false positives; no automated patch is applied. |
+| Security log analysis | Local rule-based triage, repeated authentication-failure counts, excerpts with secret redaction | SIM, UI | Heuristic triage only; it does not establish compromise or correlate across time windows. |
+| Threat classification | Eight defensive categories plus benign label; optional local-model evaluation on fixed benign/sanitised fixtures | SIM, LOOP | The ten-fixture evaluation is a smoke test, not a model-quality benchmark. No real model was installed. |
+| Secure coding and remediation | Built-in guidance and per-rule remediation/review suggestions | SIM, UI | Concise starting guidance, not a complete secure-development standard. Suggestions require human review. |
+| CVSS scoring | Deterministic CVSS 3.0/3.1 base and optional temporal/environmental score from an operator-entered vector; source adapted from Decepticon Apache-2.0 utility | SIM, UI | A score does not validate a reported vulnerability or replace impact review. |
+| Evidence, finding and asset persistence | Fusion SQLite contracts, content-addressed evidence and SHA-256 verification; ARTEX/ Shannon remain service boundaries | SIM | No live ARTEX or Shannon worker transport or health check is verified. |
+| Reporting | Markdown, JSON and SARIF 2.1.0; SARIF supports safe source paths, line regions and stable fingerprints adapted from Strix | SIM | Findings without a trustworthy source line retain an asset URI and per-record fingerprint; no cross-run deduplication is claimed for those records. |
+| Storage use and deletion | Dashboard shows local storage consumption and source hashes; delete removes the selected dataset; active indexing blocks deletion; backups remain independent copies | LOOP, SIM | Deleting the live database does not remove older backups. |
+| Model compatibility and cancellation | Loopback protocol tests cover Ollama, LM Studio, llama.cpp and generic local OpenAI-compatible services; streamed inference can be cancelled | LOOP; see [local model acceptance](local-model-acceptance.md) | Synthetic protocols and GGUF-like IDs do not prove a real runtime/model combination. No model weights are downloaded by Fusion. |
+| Local hardware profiles | LITE remains the 16 GB RAM / RTX 3050 target; CPU-only and higher-memory profiles remain supported | SIM for profile logic | No target Windows 11 / RTX 3050 performance, GPU allocation or 16 GB whole-process benchmark is claimed. |
+| Model training and dataset download | Not implemented by design | Code and API contract | The subsystem does not train models, change weights, or automatically download datasets. |
 
-On a 16 GB / RTX 3050 system use a small embedding model, index one dataset at a
-time (enforced) and expect the provider to swap models between embedding and
-answering. This has not been measured.
+## Resource notes
+
+Embedding runs one dataset at a time, uses 16-document batches, caps vector
+dimensions at 4,096, and can resume remaining chunks after a process restart.
+Semantic search reads SQLite vector rows in bounded batches instead of loading
+the entire vector table into Python. These are algorithmic bounds, not a measured
+RTX 3050 inference result. The documented memory regression checks Python-tracked
+search memory; it does not include the provider process or GPU VRAM.
+
+For actual provider setup, structured-output, citations, cancellation and target
+hardware measurements, follow
+[Local model acceptance](local-model-acceptance.md).
 
 ## Use
 
-Assign models in **AI Models**: `embeddings` for semantic search, and
-`defensive_security` or `general_reasoning` for answers. Then open
+Assign a local model to `embeddings` for semantic search and to
+`defensive_security` or `general_reasoning` for cited answers. Then open
 **Knowledge Base**. From the command line:
 
 ```text
@@ -36,3 +59,7 @@ decepticon-fusion knowledge import FILE --dataset NAME --licence LICENCE
 decepticon-fusion knowledge search "query"
 decepticon-fusion knowledge analyze-log FILE
 ```
+
+Before importing any catalogue dataset, verify its individual source, licence,
+provenance, and safe text-only contents. The catalogue does not grant rights to
+the listed dataset.

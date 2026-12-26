@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from pathlib import PurePosixPath
 from typing import Any
 
 from decepticon_core.fusion.contracts import (
@@ -11,6 +14,45 @@ from decepticon_core.fusion.contracts import (
     SecurityFinding,
     SeverityLevel,
 )
+
+# Adapted from Strix ``strix/report/sarif.py`` at
+# ``1435efc26a73d0fcf7f8f2e572c610980716d71d`` (Apache-2.0): use stable rule
+# and source-location primitives rather than generated report prose.
+_FINGERPRINT_CLASS = re.compile(r"[^a-z0-9]+")
+
+
+def _source_location(f: SecurityFinding) -> tuple[str, int | None]:
+    raw_path = f.metadata.get("source_path")
+    line = f.metadata.get("source_line")
+    if isinstance(raw_path, str) and raw_path and len(raw_path) <= 1024:
+        normalized = raw_path.replace("\\", "/")
+        path = PurePosixPath(normalized)
+        if (
+            not path.is_absolute()
+            and ".." not in path.parts
+            and ":" not in normalized
+            and "\x00" not in normalized
+            and normalized.strip()
+        ):
+            safe_line = (
+                line if isinstance(line, int) and not isinstance(line, bool) and line >= 1 else None
+            )
+            return path.as_posix(), safe_line
+    return f"asset://{f.asset_id}", None
+
+
+def _stable_finding_fingerprint(f: SecurityFinding, uri: str, line: int | None) -> str:
+    rule_id = f.cwe_id or _FINGERPRINT_CLASS.sub("-", f.title.casefold()).strip("-")[:120]
+    parts = [f"rule:{rule_id}", f"uri:{uri}"]
+    if line is not None:
+        parts.append(f"line:{line}")
+    else:
+        # Fusion findings without source line data cannot safely distinguish
+        # two findings of the same class on one asset; keep those identities
+        # separate instead of implying that they are deduplicated.
+        parts.append(f"finding:{f.finding_id}")
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
 
 _SARIF_LEVEL_MAP: dict[SeverityLevel, str] = {
     SeverityLevel.CRITICAL: "error",
@@ -59,8 +101,18 @@ def build_sarif(
                 "level": _SARIF_LEVEL_MAP.get(f.severity, "warning"),
                 "message": {"text": f"{f.title}: {f.description}".strip(": ")},
                 "locations": [
-                    {"physicalLocation": {"artifactLocation": {"uri": f"asset://{f.asset_id}"}}}
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": (location := _source_location(f))[0]},
+                            **({"region": {"startLine": location[1]}} if location[1] else {}),
+                        }
+                    }
                 ],
+                "partialFingerprints": {
+                    "primaryLocationLineHash": _stable_finding_fingerprint(
+                        f, location[0], location[1]
+                    )
+                },
                 "properties": {
                     "finding_id": f.finding_id,
                     "engagement_id": engagement_id,

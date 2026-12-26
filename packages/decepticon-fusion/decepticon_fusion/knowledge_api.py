@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from decepticon_fusion import defense
+from decepticon_fusion.cvss import score_vector
 from decepticon_fusion.knowledge import (
     MAX_DOCUMENT_BYTES,
     Embedder,
@@ -18,6 +19,7 @@ from decepticon_fusion.knowledge import (
 )
 from decepticon_fusion.knowledge_catalog import dataset_catalogue
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
+from decepticon_fusion.source_analysis import MAX_SOURCE_CHARS, analyze_python_source
 
 
 class ImportRequest(BaseModel):
@@ -34,6 +36,15 @@ class QueryRequest(BaseModel):
 
 class LogRequest(BaseModel):
     content: str = Field(min_length=1, max_length=defense.MAX_LOG_CHARS)
+
+
+class SourceRequest(BaseModel):
+    filename: str = Field(default="source.py", max_length=200)
+    content: str = Field(min_length=1, max_length=MAX_SOURCE_CHARS)
+
+
+class CvssRequest(BaseModel):
+    vector: str = Field(min_length=1, max_length=1000)
 
 
 def local_embedder(cp: DecepticonFusionControlPlane) -> tuple[Embedder, str] | None:
@@ -61,7 +72,12 @@ def answer_question(cp: DecepticonFusionControlPlane, question: str) -> dict[str
         )
     found = search_knowledge(cp, question)
     if not found["hits"]:
-        return {"answer": None, "note": "No indexed source matches this question.", "sources": []}
+        return {
+            "answer": None,
+            "citation_status": "no_matching_sources",
+            "note": "No indexed source matches this question.",
+            "sources": [],
+        }
     provider, model = assigned
     result = cp.model_router.infer(
         profile_name=provider,
@@ -73,11 +89,17 @@ def answer_question(cp: DecepticonFusionControlPlane, question: str) -> dict[str
     note = None
     if invalid:
         note = f"The model cited sources that do not exist: {invalid}."
+        citation_status = "invalid_citations"
     elif not valid:
         note = "The model cited no source; treat the answer as unsupported."
+        citation_status = "missing_citations"
+    else:
+        note = "Citation numbers exist; verify that each cited passage supports the claim."
+        citation_status = "references_present_not_verified"
     return {
         "answer": result.content,
         "cited": valid,
+        "citation_status": citation_status,
         "note": note,
         "sources": found["hits"],
         "search_mode": found["mode"],
@@ -141,7 +163,7 @@ def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) ->
 
     @app.delete("/api/knowledge/datasets/{dataset_id}")
     def delete_dataset(dataset_id: int) -> dict[str, bool]:
-        if not cp.knowledge.delete_dataset(dataset_id):
+        if not guarded(lambda: cp.knowledge.delete_dataset(dataset_id)):
             raise HTTPException(status_code=404, detail="Dataset not found")
         return {"deleted": True}
 
@@ -171,6 +193,14 @@ def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) ->
     @app.post("/api/knowledge/analyze-log")
     def analyze_log(req: LogRequest) -> dict[str, Any]:
         return guarded(lambda: defense.analyze_log(req.content))
+
+    @app.post("/api/knowledge/analyze-source")
+    def analyze_source(req: SourceRequest) -> dict[str, Any]:
+        return guarded(lambda: analyze_python_source(req.content, filename=req.filename))
+
+    @app.post("/api/knowledge/cvss-score")
+    def cvss_score(req: CvssRequest) -> dict[str, Any]:
+        return guarded(lambda: score_vector(req.vector))
 
     @app.get("/api/knowledge/guidance")
     def guidance() -> dict[str, Any]:

@@ -43,6 +43,50 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $package 'DecepticonFusion.exe'))) {
         throw "Expected one-folder executable was not created at $package."
     }
+
+    $contents = @(
+        @{
+            Source = Join-Path $repository 'LICENSE'
+            Destination = 'LICENSE.txt'
+        },
+        @{
+            Source = Join-Path $repository 'THIRD_PARTY_NOTICES.md'
+            Destination = 'THIRD_PARTY_NOTICES.txt'
+        },
+        @{
+            Source = Join-Path $repository 'docs\operations\windows-portable-package.txt'
+            Destination = 'INSTALL.txt'
+        }
+    )
+    foreach ($item in $contents) {
+        if (-not (Test-Path -LiteralPath $item.Source -PathType Leaf)) {
+            throw "Required portable-package file is missing: $($item.Source)"
+        }
+        Copy-Item -LiteralPath $item.Source -Destination (Join-Path $package $item.Destination)
+    }
+
+    $revision = (& git -C $repository rev-parse HEAD 2>$null).Trim()
+    if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') {
+        throw 'Could not identify the exact Git commit used for this package.'
+    }
+    $projectMetadata = Get-Content -LiteralPath (Join-Path $project 'pyproject.toml') -Raw
+    $versionMatch = [regex]::Match($projectMetadata, '(?m)^version\s*=\s*"([^"]+)"')
+    if (-not $versionMatch.Success -or $versionMatch.Groups[1].Value -notmatch '^[0-9A-Za-z.+!-]+$') {
+        throw 'Could not identify a safe Fusion package version from pyproject.toml.'
+    }
+    $packageVersion = $versionMatch.Groups[1].Value
+    $tag = (& git -C $repository describe --tags --exact-match HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        $tag = ''
+    } elseif ($tag.Trim() -notin @($packageVersion, "v$packageVersion")) {
+        throw "Source tag '$($tag.Trim())' does not match Fusion package version $packageVersion."
+    }
+    @(
+        "package_version=$packageVersion"
+        "source_commit=$revision"
+        "source_tag=$($tag.Trim())"
+    ) | Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding ascii
+
     Write-Output $package
 } finally {
     Pop-Location

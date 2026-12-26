@@ -1,7 +1,8 @@
 """Dataset catalogue: references only, nothing is bundled or downloaded.
 
 Names and links were selected from
-https://github.com/shramos/Awesome-Cybersecurity-Datasets (commit 5ddb4b6b),
+https://github.com/shramos/Awesome-Cybersecurity-Datasets
+(commit 5ddb4b6be1d1aab91ce5e2f05c36e4432bf06489),
 which declares no licence, so none of its descriptive text is copied. No
 dataset licence has been verified: confirm the publisher's terms before use.
 """

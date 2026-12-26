@@ -1,44 +1,90 @@
 # Six-framework source consolidation
 
-Status of the request to consolidate six frameworks into Decepticon Fusion.
-This is a **first-pass, module-level** inventory, not a complete source-level
-audit. "Candidate" rows have not been compared or imported.
+This is a source-level review of the relevant defensive, retrieval, reporting,
+evidence, inference, and application modules at the pinned revisions below. It
+does not claim that every file in the six upstream repositories was audited.
+Source repositories were read-only; no upstream repository was modified.
 
-## Pinned upstream revisions
+## Pinned source revisions and licensing
 
-Inspected 2026-12-26 from shallow clones. Upstreams were only read.
-
-| Framework | Commit | Licence as found | Consolidation rule |
+| Source | Commit | License observed | Boundary |
 |---|---|---|---|
-| Decepticon (BitterSecurity) | `95f643a56c3a04b01cdb5fa611e3a13c9c174599` | Apache-2.0 | Base application and sole control plane. Newer upstream commits are not yet reviewed or merged. |
-| ShadowClaw | `70ebdb535cc7abeaad9eb184f14aaca69ec6873f` | `pyproject.toml` declares MIT; no licence file | Add a licence file upstream (the repository is owner-controlled) before copying code. |
-| PentestAgent | `534b577efe27fb4cb379ed19e43926ddf486c154` | MIT | May be copied with its notice. |
-| Strix | `1435efc26a73d0fcf7f8f2e572c610980716d71d` | Apache-2.0 | May be copied with licence and modification notice. |
-| ARTEX | `fbfc2a99f9e3db06994fe0b306f8d4893aa21d0e` | AGPL-3.0 | Not copied. Separate optional service. Mostly Go. |
-| Shannon | `3bee258345c4cb22fab4f74dab96a68a84b04847` | AGPL-3.0 | Not copied. Separate optional service. TypeScript. |
+| Decepticon, `BitterSecurity/Decepticon` | `95f643a56c3a04b01cdb5fa611e3a13c9c174599` | Apache-2.0 (`LICENSE`) | Base application; selected utilities may be adapted with attribution. |
+| ShadowClaw, `slizzy020k-prog/shadowclaw` | `70ebdb535cc7abeaad9eb184f14aaca69ec6873f` | MIT declared in `pyproject.toml`; no root licence file found | No source copied. Require a complete licence notice before reconsidering code reuse. |
+| PentestAgent, `GH05TCREW/pentestagent` | `534b577efe27fb4cb379ed19e43926ddf486c154` | MIT (`LICENSE.txt`, Copyright (c) 2025 Masic) | Reuse allowed with notice; reviewed modules were not a better fit than Fusion's existing local contracts. |
+| ARTEX, `BaaRai/ARTEX` | `fbfc2a99f9e3db06994fe0b306f8d4893aa21d0e` | AGPL-3.0 (`LICENSE`) | Remains a separate optional service. No ARTEX source copied into Fusion. |
+| Shannon, `KeygraphHQ/shannon` | `3bee258345c4cb22fab4f74dab96a68a84b04847` | AGPL-3.0 (`LICENSE`, `LICENSES/`) | Remains a separate optional service. No Shannon source copied into Fusion. |
+| Strix, `usestrix/strix` | `1435efc26a73d0fcf7f8f2e572c610980716d71d` | Apache-2.0 (`LICENSE`) | Selected offline parsing and reporting logic adapted with attribution and a bundled licence text. |
 
-Copying AGPL code into this application would bring the combined distribution
-under AGPL-3.0 obligations. That is a licensing decision for the owner.
-Separation into a service or container does not by itself remove obligations;
-see [LICENSING_REPORT.md](../../LICENSING_REPORT.md).
+The separate dataset catalogue
+[`shramos/Awesome-Cybersecurity-Datasets`](https://github.com/shramos/Awesome-Cybersecurity-Datasets)
+was reviewed at `5ddb4b6be1d1aab91ce5e2f05c36e4432bf06489`. Its repository declares no licence; Fusion uses
+only selected dataset names and public source links as references, not its prose
+or any dataset files. Catalogue entries and individual dataset licences are
+unverified until checked with each publisher. Nothing is downloaded or
+redistributed automatically.
 
-## Integrated source
+## Source-level candidate inventory
 
-| Capability | Source | Destination | Method | Dependencies | Verification | Limits |
+| Framework and original source path | Dependencies in the source module | Fusion destination and method | Integration and verification | Limits / decision |
+|---|---|---|---|---|
+| Decepticon `packages/decepticon/decepticon/tools/reporting/cvss.py` (`95f643a`) | `math`, `typing`, plus `langchain-core` only for its tool wrapper | `packages/decepticon-fusion/decepticon_fusion/cvss.py`; **adapted source code**, omitting the tool wrapper | Connected to `/api/knowledge/cvss-score` and the Knowledge Base dashboard; reference vectors and malformed vectors tested | CVSS 3.0/3.1 scorer only. A vector score does not establish finding validity or impact. |
+| Decepticon `decepticon/tools/reporting/evidence_contract.py` (`95f643a`) | Python standard library and PyYAML; validates engagement-relative files | No destination copy. Fusion uses `FusionEvidenceStore` and its `EvidenceRecord` contracts | Existing Fusion evidence hash verification is covered by Fusion integration tests | Different persisted evidence model and filesystem boundary; no drop-in compatibility. |
+| Decepticon `decepticon/tools/reporting/finding_epistemics.py` (`95f643a`) | `langchain-core`, local JSON persistence and tool-specific state | No destination copy. Fusion uses typed findings, evidence reliability, and explicit remediation fields | Fusion finding/evidence contracts and report routes have unit coverage | Source tool combines interactive finding mutation with LLM tools; this is not a safe local library boundary. |
+| Decepticon `decepticon/tools/reporting/sarif_enhanced.py` (`95f643a`) | `langchain-core`, Git subprocess, JSON and filesystem access | No source copy. Fusion's SARIF exporter remains local and does not execute Git or tools | Fusion SARIF tests cover output and evidence hashes | Enhanced upstream sidecar includes engagement-wide coverage and repository provenance not represented by Fusion contracts. |
+| Decepticon `decepticon/llm/router.py`, `llm/model_contracts.py` (`95f643a`) | Provider SDKs, `litellm`, Pydantic and framework integrations | `model_routing.py`; **Fusion-owned implementation**, not a source copy | Loopback provider tests cover Ollama, LM Studio, llama.cpp and generic OpenAI-compatible request formats; structured JSON, embeddings and cancellation have test coverage | Real inference, model quality, GPU allocation and non-loopback providers remain unverified here. |
+| ShadowClaw `shadowclaw/memory/sqlite_store.py` (`70ebdb5`) | Mostly Python standard library | `memory.py` and Fusion SQLite stores; **clean-room implementation**, not copied source | Local persistence, retrieval and restart behavior are covered by Fusion tests | No root licence file was present; the source's conversation/command schema does not match Fusion's retention and engagement contracts. |
+| ShadowClaw `shadowclaw/memory/rag.py`, `memory/embeddings.py`, `memory/qdrant_store.py` (`70ebdb5`) | Qdrant client, NumPy and Sentence Transformers; its local model path may fetch an uncached model | `knowledge.py` and `model_routing.py`; **not copied** | Fusion's SQLite FTS5 plus optional local-provider vectors are tested with synthetic and loopback fixtures | Missing licence notice; automatic model downloads and extra runtime services conflict with this product's local, opt-in, lightweight requirements. |
+| ShadowClaw `shadowclaw/llm/token_counter.py` (`70ebdb5`) | Python standard library | No source copy; Fusion applies its own model/context governor | Context and concurrency controls are tested in Fusion provider tests | Static provider/model table is not portable to user-registered local model IDs. |
+| ShadowClaw `shadowclaw/tools/semgrep_tool.py` (`70ebdb5`) | External Semgrep executable and process-launch integration | No destination copy | Fusion source review is an offline AST parser; it does not invoke third-party scanners | The upstream tool starts an external scanner and inherits its execution and installation assumptions; licence gap also remains. |
+| PentestAgent `pentestagent/knowledge/rag.py`, `knowledge/indexer.py`, `knowledge/embeddings.py` (`534b577`) | NumPy and LiteLLM; optional Sentence Transformers; local encoder path loads a model by name | `knowledge.py`, `knowledge_api.py`; **Fusion-owned hybrid retrieval**, not copied source | Synthetic keyword, local embedding, cited retrieval, duplicate, validation and restart tests | Existing Fusion KB already carries provenance, redaction, FTS, bounded chunks and manual import. The upstream vector path does not supply those controls and its local model may require a download. |
+| PentestAgent `pentestagent/knowledge/graph.py` (`534b577`) | NetworkX | `AssetExplorationGraph` and `FusionEvidenceStore`; **separate typed implementation** | Graph persistence and asset-contract tests cover Fusion's current graph | PentestAgent's automatically inferred note/credential graph has different trust, asset and authorization semantics. |
+| PentestAgent `pentestagent/llm/memory.py` (`534b577`) | LiteLLM and its conversation/runtime types | `memory.py`; **adapter/clean-room behavior**, not a source copy | Fusion's namespaced memory tests cover current local storage | No compatible data-store contract; source memory is coupled to PentestAgent conversation state. |
+| ARTEX `evidence/store.go`, `evidence/exportverify/verify.go` (`fbfc2a9`) | Go standard library plus ARTEX's PostgreSQL and traffic packages; ZIP verifier itself uses Go standard library | `artex_adapter.py` provides a **clean-room SQLite evidence store** and report conversion; no ARTEX source is included | Fusion evidence integrity and backup tests cover the local implementation | AGPL boundary retained. The Python ARTEX adapter converts payloads; it is not a verified live worker transport. |
+| ARTEX `agent/`, `server/`, `db/` (`fbfc2a9`) | Go, PostgreSQL and ARTEX-specific workflow/runtime packages | No source copied; optional service boundary only | No live ARTEX worker execution verified | Autonomous assessment chains and AGPL service behavior remain outside the integrated local control plane. |
+| Shannon `apps/worker/src/ai/sast/capella/sarif-exporter.ts` (`3bee258`) | Node APIs plus Shannon report/path/schema modules | `shannon_adapter.py` imports structured report data; **adapter**, not source copy | Payload conversion and scope-gate tests cover the adapter contract | AGPL boundary retained. Current adapter prepares/imports supplied reports; no live Shannon worker request is verified. |
+| Shannon `apps/worker/src/services/report-json-adapter.ts`, `findings-renderer.ts` (`3bee258`) | TypeScript, `zx`, report schemas and Shannon-specific report types | No destination copy; Fusion uses its own Markdown/JSON/SARIF models | Fusion report serialization tests cover current formats | Their queue and Typst schemas are not direct matches for Fusion's finding/evidence contracts; AGPL source remains separate. |
+| Strix `strix/utils/api_spec.py` (`1435efc`) | Python standard library and PyYAML | `api_spec.py`; **adapted source code** connected to Asset Intelligence and CLI | API-spec tests cover JSON/YAML, size limits, hostile inputs, no network fetch, CLI and dashboard | No `$ref` resolution; Postman cloud fetch is not implemented. |
+| Strix `strix/report/sarif.py` (`1435efc`) | The full exporter uses Python standard library and Strix report types; the reused fingerprint logic needs only hashing and path handling | `reporting.py`; **adapted source algorithm** for stable SARIF location fingerprints and safe source locations | Phase 5 tests cover stable title rewording, changed line identity and path-traversal fallback | Fusion findings without a verified source line fall back to an asset URI and per-record identity; they are not cross-run deduplicated. |
+| Strix `strix/report/dedupe.py` (`1435efc`) | OpenAI Agents SDK, OpenAI types, Strix settings and model configuration | No destination copy | No runtime claim | Model-based report deduplication adds an inference dependency and does not fit local deterministic deduplication requirements. |
+| Strix `strix/report/coverage.py`, `interface/viewer/report_pdf.py` (`1435efc`) | Strix runtime/state; PDF path adds ReportLab, pypdf and markdown-it | No destination copy | Fusion currently exports Markdown, JSON and SARIF | PDF/viewer stack is not needed for the local KB and would add dependencies. |
+| Dataset catalogue `Awesome-Cybersecurity-Datasets` (`5ddb4b6be1d1aab91ce5e2f05c36e4432bf06489`) | No runtime dependency; reference data only | `knowledge_catalog.py`; **documentation-only references**, no source code copied | Catalogue is displayed in the dashboard; import remains manual | Catalogue licence and individual dataset licences must be verified independently before use or redistribution. Malware samples, credential collections and exploit-payload corpora are not importable. |
+
+## Capability matrix
+
+“Integrated” means the capability is connected to a working Fusion route, CLI,
+dashboard, or local store. A source-level reference by itself does not count.
+
+| Capability | Source framework / original implementation | Fusion destination | Status and method | Tests | Runtime verification | Outstanding limits |
 |---|---|---|---|---|---|---|
-| API specification analysis | Strix `strix/utils/api_spec.py` (and its tests as a model) | `packages/decepticon-fusion/decepticon_fusion/api_spec.py`; CLI `analyze-api-spec`; dashboard Asset Intelligence | Adapted copy under Apache-2.0 | PyYAML (MIT) | `test_fusion_api_spec.py`: formats, hostile input, no network, CLI, dashboard, origin check | No `$ref` resolution. YAML aliases rejected. Results are not saved as assets or findings. |
+| Local AI providers | Decepticon router; ShadowClaw Ollama client; PentestAgent embeddings | `model_routing.py` | Integrated; Fusion-owned HTTP adapters for Ollama and OpenAI-compatible local services | Loopback tests for four provider kinds, streaming, structured JSON, embeddings and cancellation | Loopback only; no real model installed | Provider must load models and manage GPU offload; Fusion does not verify actual GGUF compatibility or model quality. |
+| Structured model responses | Decepticon model contracts and upstream provider response handling | `model_routing.py`, `/api/models` | Integrated; Fusion validation | Provider and Phase 5 acceptance tests | Synthetic loopback responses only | JSON shape validation is not semantic correctness. |
+| Local memory and retrieval | ShadowClaw SQLite/RAG; PentestAgent RAG | `memory.py`, `knowledge.py` | Integrated; Fusion-owned local SQLite FTS5 plus optional provider embeddings and reciprocal-rank fusion | Knowledge, memory and Phase 5 recovery/search tests | Synthetic data and loopback model only | No bundled embedding model; no large-corpus benchmark. |
+| Dataset catalogue and provenance | Dataset-catalogue repository | `knowledge_catalog.py`, `knowledge.py`, Knowledge Base page | Integrated; references-only catalogue plus manual import, licence claim, source URL, import time and SHA-256 | Import, validation, provenance and duplicate tests | Dashboard TestClient; no dataset download | Licence fields are operator-supplied; catalogue and individual dataset terms remain unverified. |
+| Defensive Python source review | No source module reused; relevant upstream SAST candidates were license/dependency/runtime-incompatible | `source_analysis.py`, `/api/knowledge/analyze-source` | Integrated; bounded stdlib AST heuristics with human-review suggestions, no file execution or changes | Benign/synthetic rule, parse-error, limit and endpoint tests | Dashboard route tested locally | Python only; heuristic rules can miss defects and report false positives. |
+| API specification analysis | Strix `strix/utils/api_spec.py` | `api_spec.py`, CLI and Asset Intelligence | Integrated; adapted source | `test_fusion_api_spec.py` | Dashboard/API route tested | No reference resolution or network fetching. |
+| Asset inventory and graph | ARTEX database/graph; PentestAgent knowledge graph | `AssetExplorationGraph`, `FusionEvidenceStore` | Integrated; separate Fusion-owned contracts, no AGPL source copy | Fusion graph and integration tests | Local persistence only | Interactive graph visualization and live ARTEX transport are unavailable. |
+| Security log analysis | No compatible source module adopted | `defense.py`, `/api/knowledge/analyze-log` | Integrated; transparent rule-based triage | Synthetic security and benign fixtures | Dashboard route tested | Heuristics only; no time-window correlation or proof of compromise. |
+| Finding classification and scoring | Decepticon `cvss.py`; Decepticon/Strix report models | `cvss.py`, `defense.py`, Knowledge Base page | Integrated; Apache-2.0 CVSS scoring adapted; threat labels remain local heuristics | CVSS reference vectors and benign fixtures | Local deterministic calculation | CVSS vector and heuristic label are not a finding validation decision. |
+| Evidence management | ARTEX `evidence/store.go`; Decepticon `evidence_contract.py` | `artex_adapter.py`, `FusionEvidenceStore` | Integrated; separate SQLite/blob implementation, not a live ARTEX code reuse | Integrity, backup and restore tests | Local test database | Service boundary and evidence relation are local only; no ARTEX service health claim. |
+| Secure coding and remediation | PentestAgent/Strix guidance sources reviewed; no source imported | `defense.py`, `source_analysis.py` | Integrated; curated local guidance and per-rule review suggestions | Guidance and analyzer tests | Dashboard route tested | Starting guidance, not a complete standard; suggestions never apply automatically. |
+| Reviewable patch suggestions | Strix SARIF supports source replacements; not copied as a patch engine | `source_analysis.py` | Integrated as text guidance for a human-reviewed change, not a generated or applied diff | Tests assert suggestions and `automatic_change=false` | Local route only | No automatic patch generation or source mutation. |
+| Reporting and finding identity | Strix SARIF fingerprints; Decepticon report utilities | `reporting.py` | Integrated; Fusion Markdown/JSON/SARIF plus adapted stable location fingerprint | SARIF schema and fingerprint tests | Local serialization only | Findings without trustworthy path/line metadata are not deduplicated across runs. |
+| Resource monitoring | Fusion hardware module; no upstream source copied | `hardware.py`, local model governor | Integrated; RAM/disk and available NVIDIA VRAM detection | Hardware/profile tests plus bounded vector-search memory test | Synthetic memory test; no RTX 3050 in this environment | Not a measured 16GB/RTX 3050 inference benchmark; no GPU model allocation measurement. |
+| Configuration and persistence | SQLite/provider settings patterns in upstream projects | `orchestrator.py`, local SQLite stores | Integrated; Fusion-owned migrations and local workspace | Restart, backup and recovery tests | Linux local workspace | Windows 11 hardware and full restore lifecycle remain unverified here. |
+| Security regression testing | Synthetic fixtures and loopback provider contracts | `packages/decepticon/tests/unit/test_fusion_*.py` | Integrated; benign/sanitised fixture and adapter tests | See test report in Phase 4 matrix and handover | No external services | Tests do not replace live Windows 11 or real-local-model acceptance. |
 
-## Candidates and exclusions
+## Exclusions and safety
 
-| Capability | Where | State and reason |
-|---|---|---|
-| PDF reports | Strix `interface/viewer/report_pdf.py` | Candidate. Coupled to Strix transcript types; adds ReportLab, pypdf and markdown-it. |
-| SARIF output, finding de-duplication, coverage | Strix `report/` | Candidate. Compare with Fusion `reporting.py`. |
-| Secret-file handling | Strix `utils/secret_files.py` | Candidate. |
-| Knowledge retrieval and graph | PentestAgent `knowledge/` | Candidate. Compare with Fusion memory and asset graph. |
-| Persistent memory, retrieval, token counting | ShadowClaw `memory/`, `llm/token_counter.py` | Candidate once a licence file exists. |
-| Exfiltration, phishing and stealth tools | ShadowClaw `tools/` | Excluded: credential/data collection and evasion are outside this product's boundary. |
-| Self-installing tools and autonomous swarm execution | ShadowClaw `core/` | Excluded: would bypass operator approval. |
-| Exploit execution loops and offensive playbook automation | Strix, PentestAgent, ARTEX, Shannon | Excluded from automatic consolidation. Existing scope and approval gates are unchanged. |
-| Cloud platform client, telemetry, billing | Strix `interface/cloud/`, `telemetry/` | Excluded: conflicts with local-only operation. |
-| Postman cloud fetch | Strix `api_spec.py` | Excluded: sends an API key to a cloud service. |
+- Imported documents and source files are data; the KB never executes them,
+  follows their instructions, trains a model, or changes model weights.
+- The catalogue does not fetch data. Operators import small text documents
+  manually after checking their provenance and dataset-specific terms.
+- No malware binaries, credential collections, exploit-payload corpora, evasion,
+  persistence, or autonomous exploitation chains are imported or consolidated.
+- Imported source paths cannot escape a repository-relative SARIF location.
+- ARTEX and Shannon remain AGPL-3.0 service boundaries. Their source is not
+  copied into the Apache-2.0 Fusion runtime.
+- Local model routing defaults to loopback-only use for KB retrieval, indexing,
+  and answers. No actual model weights, datasets, or operational databases are
+  included in the repository.

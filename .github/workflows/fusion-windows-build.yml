@@ -2,6 +2,16 @@ name: Fusion Windows setup and package smoke
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a durable GitHub release after Windows validation.
+        required: true
+        default: false
+        type: boolean
+      release_tag:
+        description: Exact new tag to publish, for example v0.1.0.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -28,6 +38,8 @@ jobs:
             tests: packages/decepticon/tests/unit/test_fusion_provider_failures.py
           - group: knowledge
             tests: packages/decepticon/tests/unit/test_fusion_knowledge.py
+          - group: phase5
+            tests: packages/decepticon/tests/unit/test_fusion_phase5.py
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
@@ -75,7 +87,8 @@ jobs:
           uv run --locked --project packages/decepticon-fusion `
             --with ruff==0.15.14 `
             ruff check packages/decepticon-fusion/decepticon_fusion `
-              packages/decepticon/tests/unit/test_fusion_phase2.py 2>&1 |
+              packages/decepticon/tests/unit/test_fusion_phase2.py `
+              packages/decepticon/tests/unit/test_fusion_phase5.py 2>&1 |
             Tee-Object -FilePath (Join-Path $diagnostics 'ruff.log')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Audit locked Fusion runtime dependencies
@@ -115,6 +128,74 @@ jobs:
               "$hash  $relative"
             } | Set-Content -LiteralPath $checksums -Encoding ascii
           Get-Content -LiteralPath $checksums
+      - name: Create portable ZIP and checksum
+        if: success()
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'fusion-windows-package'
+          $package = Join-Path $root 'DecepticonFusion'
+          $checksums = Join-Path $root 'SHA256SUMS.txt'
+          $stage = Join-Path $env:RUNNER_TEMP 'fusion-windows-portable'
+          $buildInfo = Join-Path $package 'BUILD-INFO.txt'
+          if (-not (Test-Path -LiteralPath (Join-Path $package 'DecepticonFusion.exe'))) {
+            throw 'Portable package executable is missing.'
+          }
+          if (-not (Test-Path -LiteralPath $checksums -PathType Leaf)) {
+            throw 'Portable package checksums are missing.'
+          }
+          $versionLine = Get-Content -LiteralPath $buildInfo |
+            Where-Object { $_ -match '^package_version=' } |
+            Select-Object -First 1
+          if ($versionLine -notmatch '^package_version=([0-9A-Za-z.+!-]+)$') {
+            throw 'Portable package version is missing or invalid.'
+          }
+          $zip = Join-Path $root "DecepticonFusion-$($Matches[1])-windows-x64.zip"
+          if (Test-Path -LiteralPath $stage) {
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+          if (Test-Path -LiteralPath $zip) {
+            Remove-Item -LiteralPath $zip -Force
+          }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item -LiteralPath $package -Destination (Join-Path $stage 'DecepticonFusion') -Recurse
+          Copy-Item -LiteralPath $checksums -Destination $stage
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory(
+            $stage,
+            $zip,
+            [IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
+
+          $verify = Join-Path $env:RUNNER_TEMP 'fusion-windows-portable-verify'
+          if (Test-Path -LiteralPath $verify) {
+            Remove-Item -LiteralPath $verify -Recurse -Force
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, $verify)
+          $verifyPackage = Join-Path $verify 'DecepticonFusion'
+          foreach ($line in Get-Content -LiteralPath (Join-Path $verify 'SHA256SUMS.txt')) {
+            $entry = [regex]::Match($line, '^([a-fA-F0-9]{64})  (.+)$')
+            if (-not $entry.Success) { throw "Invalid package checksum entry: $line" }
+            $relative = $entry.Groups[2].Value.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $file = [IO.Path]::GetFullPath((Join-Path $verifyPackage $relative))
+            $rootPrefix = $verifyPackage.TrimEnd([IO.Path]::DirectorySeparatorChar) +
+              [IO.Path]::DirectorySeparatorChar
+            if (-not $file.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Package checksum path escapes the package: $relative"
+            }
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Portable ZIP is missing package file: $relative"
+            }
+            $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            if ($actual -ine $entry.Groups[1].Value) {
+              throw "Portable ZIP checksum mismatch: $relative"
+            }
+          }
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$zipHash  $([IO.Path]::GetFileName($zip))" |
+            Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
+          Get-Content -LiteralPath "$zip.sha256"
+          Write-Output 'Portable ZIP extracted and all package file checksums verified.'
       - name: Stop any remaining smoke-test process trees
         if: always()
         shell: pwsh
@@ -138,6 +219,8 @@ jobs:
           path: |
             ${{ runner.temp }}/fusion-windows-package/DecepticonFusion/
             ${{ runner.temp }}/fusion-windows-package/SHA256SUMS.txt
+            ${{ runner.temp }}/fusion-windows-package/DecepticonFusion-*-windows-x64.zip
+            ${{ runner.temp }}/fusion-windows-package/DecepticonFusion-*-windows-x64.zip.sha256
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -150,3 +233,89 @@ jobs:
             ${{ runner.temp }}/fusion-windows-diagnostics/
           if-no-files-found: warn
           retention-days: 14
+
+  publish-release:
+    if: ${{ inputs.publish_release }}
+    needs: [windows-tests, windows-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Verify exact main build and publish portable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "Releases can only be published from main." >&2
+            exit 1
+          fi
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "Provide the exact release tag when enabling publish_release." >&2
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release tag must be a version such as v0.1.0." >&2
+            exit 1
+          fi
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "The workflow commit is not the current main commit." >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "The requested Git tag already exists; releases are immutable." >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "A release already exists for the requested tag." >&2
+            exit 1
+          fi
+
+          artifacts="$RUNNER_TEMP/fusion-release"
+          mkdir -p "$artifacts"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name decepticon-fusion-windows --dir "$artifacts"
+          mapfile -t archives < <(
+            find "$artifacts" -maxdepth 1 -type f -name 'DecepticonFusion-*-windows-x64.zip'
+          )
+          if [[ "${#archives[@]}" -ne 1 ]]; then
+            echo "Expected exactly one versioned Windows package ZIP." >&2
+            exit 1
+          fi
+          archive="${archives[0]}"
+          (cd "$artifacts" && sha256sum -c "$(basename "$archive").sha256")
+
+          unpack="$RUNNER_TEMP/fusion-release-unpacked"
+          mkdir -p "$unpack"
+          unzip -q "$archive" -d "$unpack"
+          package="$unpack/DecepticonFusion"
+          build_info="$package/BUILD-INFO.txt"
+          checksums="$unpack/SHA256SUMS.txt"
+          test -f "$package/DecepticonFusion.exe"
+          test -f "$package/INSTALL.txt"
+          test -f "$package/THIRD_PARTY_NOTICES.txt"
+          test -f "$build_info"
+          test -f "$checksums"
+          (cd "$package" && sha256sum -c "$checksums")
+
+          package_version="$(sed -n 's/^package_version=//p' "$build_info")"
+          source_commit="$(sed -n 's/^source_commit=//p' "$build_info")"
+          tag_version="${RELEASE_TAG#v}"
+          if [[ "$package_version" != "$tag_version" ]]; then
+            echo "Release tag version does not match the packaged Fusion version." >&2
+            exit 1
+          fi
+          if [[ "$source_commit" != "$GITHUB_SHA" ]]; then
+            echo "The packaged source commit does not match this workflow run." >&2
+            exit 1
+          fi
+
+          gh release create "$RELEASE_TAG" "$archive" "$archive.sha256" "$checksums" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Decepticon Fusion $RELEASE_TAG" \
+            --notes-file "$package/INSTALL.txt"

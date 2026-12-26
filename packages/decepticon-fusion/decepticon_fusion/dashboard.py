@@ -312,6 +312,18 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
       <pre id="kb-analysis">Heuristic results to verify.</pre>
     </div>
     <div class="card">
+      <div class="label">Offline Python source review</div>
+      <p class="notice">The file is parsed locally as source text. It is not imported, executed, stored, or changed. Findings and remediation suggestions are heuristics for human review.</p>
+      <div class="row"><input type="file" id="kb-source-file" accept=".py"><button class="btn" id="kb-analyze-source">Review source</button></div>
+      <pre id="kb-source-results">Choose a Python source file.</pre>
+    </div>
+    <div class="card">
+      <div class="label">CVSS 3.0 / 3.1 score</div>
+      <p class="notice">Scores are calculated from the vector you provide. They do not determine whether a finding is valid or exploitable.</p>
+      <div class="row"><input id="kb-cvss-vector" placeholder="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" aria-label="CVSS vector"><button class="btn" id="kb-score-cvss">Calculate</button></div>
+      <pre id="kb-cvss-result">Enter a complete CVSS vector.</pre>
+    </div>
+    <div class="card">
       <div class="label">Available datasets (references only)</div>
       <div class="row"><input id="kb-filter" placeholder="Filter datasets" aria-label="Filter datasets"></div>
       <table><thead><tr><th>Name</th><th>Category</th><th>Source</th><th>Licence</th></tr></thead><tbody id="kb-catalogue"></tbody></table>
@@ -974,11 +986,13 @@ async function refreshKnowledge() {
     kbCell(row, item.name);
     kbCell(row, item.licence);
     kbCell(row, `${item.documents} (${item.chunks} chunks)`);
-    const state = item.indexing ? 'Embedding' : item.embed_error ? 'Failed: ' + item.embed_error : 'Keyword ready';
-    kbCell(row, `${state}; vectors ${item.embedded_chunks}/${item.chunks}`);
+    const state = item.indexing ? 'Embedding' : item.embed_error ? 'Failed: ' + item.embed_error :
+      item.embedding_interrupted ? 'Interrupted; resume available' :
+      item.pending_chunks ? 'Keyword only; pending vectors' : 'Semantic ready';
+    kbCell(row, `${state}; vectors ${item.embedded_chunks}/${item.chunks}; pending ${item.pending_chunks}`);
     const actions = kbCell(row, '');
     kbButton(actions, 'Sources', () => { document.getElementById('kb-detail').textContent = JSON.stringify(item, null, 2); });
-    kbButton(actions, 'Embed', () => kbRun('kb-detail', () => api(`/api/knowledge/datasets/${item.id}/embed`, {method: 'POST'})));
+    kbButton(actions, item.embedding_interrupted ? 'Resume' : 'Embed', () => kbRun('kb-detail', () => api(`/api/knowledge/datasets/${item.id}/embed`, {method: 'POST'})));
     kbButton(actions, 'Delete', () => {
       if (window.confirm(`Delete dataset ${item.name}? Existing backups keep their copy.`)) {
         kbRun('kb-detail', () => api(`/api/knowledge/datasets/${item.id}`, {method: 'DELETE'}));
@@ -1036,6 +1050,19 @@ function kbAnalyze() {
   if (!file) { showStatus('Choose a log file first.'); return; }
   if (file.size > 5 * 1048576) { showStatus('File exceeds the 5 MiB limit.'); return; }
   kbRun('kb-analysis', async () => kbPost('/api/knowledge/analyze-log', {content: await file.text()}));
+}
+function kbAnalyzeSource() {
+  const file = document.getElementById('kb-source-file').files[0];
+  if (!file) { showStatus('Choose a Python source file first.'); return; }
+  if (file.size > 500000) { showStatus('Source file exceeds the 500,000-byte limit.'); return; }
+  kbRun('kb-source-results', async () => kbPost('/api/knowledge/analyze-source', {
+    filename: file.name, content: await file.text(),
+  }));
+}
+function kbScoreCvss() {
+  const vector = document.getElementById('kb-cvss-vector').value.trim();
+  if (!vector) { showStatus('Enter a complete CVSS vector.'); return; }
+  kbRun('kb-cvss-result', () => kbPost('/api/knowledge/cvss-score', {vector}));
 }
 async function searchMemory() {
   const q = document.getElementById('mem-query').value.trim();
@@ -1162,6 +1189,8 @@ document.getElementById('kb-import').addEventListener('click', kbImport);
 document.getElementById('kb-search').addEventListener('click', () => kbQuery('/api/knowledge/search'));
 document.getElementById('kb-ask').addEventListener('click', () => kbQuery('/api/knowledge/ask'));
 document.getElementById('kb-analyze').addEventListener('click', kbAnalyze);
+document.getElementById('kb-analyze-source').addEventListener('click', kbAnalyzeSource);
+document.getElementById('kb-score-cvss').addEventListener('click', kbScoreCvss);
 document.getElementById('kb-guidance').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/guidance')));
 document.getElementById('kb-evaluate').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate', {method: 'POST'})));
 document.getElementById('kb-evaluate-model').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate?use_model=true', {method: 'POST'})));

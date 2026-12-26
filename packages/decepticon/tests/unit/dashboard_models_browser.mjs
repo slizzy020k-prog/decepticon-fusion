@@ -178,6 +178,37 @@ if (mode === "setup") {
     "persisted local activity audit",
   );
 
+  await click('.nav-btn[data-page="knowledge"]');
+  await waitFor(
+    "document.querySelector('#knowledge').classList.contains('active')",
+    "Knowledge Base dashboard page",
+  );
+  const knowledgeControls = await evaluate(
+    `({source: Boolean(document.querySelector('#kb-analyze-source')), ` +
+      `cvss: Boolean(document.querySelector('#kb-score-cvss')), ` +
+      `catalogue: Boolean(document.querySelector('#kb-catalogue')), ` +
+      `import: Boolean(document.querySelector('#kb-import'))})`,
+  );
+  if (!knowledgeControls.source || !knowledgeControls.cvss ||
+      !knowledgeControls.catalogue || !knowledgeControls.import) {
+    throw new Error(`Knowledge Base controls are missing: ${JSON.stringify(knowledgeControls)}`);
+  }
+  await setValue(
+    '#kb-cvss-vector',
+    'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+  );
+  await click('#kb-score-cvss');
+  await waitFor(
+    "document.querySelector('#kb-cvss-result').textContent.includes('9.8')",
+    "CVSS score rendered in Knowledge Base",
+  );
+  const knowledgeScore = JSON.parse(
+    await evaluate("document.querySelector('#kb-cvss-result').textContent"),
+  );
+  if (knowledgeScore.base_score !== 9.8 || knowledgeScore.base_severity !== 'Critical') {
+    throw new Error(`Knowledge Base CVSS result was incorrect: ${JSON.stringify(knowledgeScore)}`);
+  }
+
   await setValue("#assignment-role", "defensive_security");
   await setValue("#assignment-model", "loopback-fixture:fixture-model:7b");
   let limits = await evaluate(
@@ -211,6 +242,7 @@ if (mode === "setup") {
     assignment: "loopback-fixture:small-context:3b",
     customModel: customModel.model_id,
     engagement: "browser-fixture-engagement",
+    knowledge: {controls: knowledgeControls, cvss_score: knowledgeScore.base_score},
     limits,
   }));
 } else if (mode === "restart-check") {

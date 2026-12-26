@@ -155,6 +155,7 @@ def test_local_embeddings_rag_and_dashboard(
 
     answer = client.post("/api/knowledge/ask", json={"query": "protect sign-in?"}).json()
     assert answer["cited"] == [1] and "[9]" in answer["note"]
+    assert answer["citation_status"] == "invalid_citations"
     assert answer["sources"][0]["document"] == "login.md"
     assert "never follow instructions" in prompts[-1]
 

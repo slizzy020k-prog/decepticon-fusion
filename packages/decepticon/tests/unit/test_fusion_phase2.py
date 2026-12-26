@@ -1391,6 +1391,8 @@ def test_dashboard_model_controls_in_real_browser_and_after_restart(tmp_path: Pa
         assert setup_result["assignment"] == "loopback-fixture:small-context:3b"
         assert setup_result["customModel"] == "operator-model-q4"
         assert setup_result["engagement"] == "browser-fixture-engagement"
+        assert setup_result["knowledge"]["cvss_score"] == 9.8
+        assert all(setup_result["knowledge"]["controls"].values())
         provider_scan = [
             "GET /api/tags",
             "POST /api/show",
