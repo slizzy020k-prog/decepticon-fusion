@@ -242,7 +242,13 @@ jobs:
           $compilerDirectory = Join-Path $env:RUNNER_TEMP 'nsis-3.13'
           $uri = 'https://prdownloads.sourceforge.net/nsis/nsis-3.13-setup.exe?download'
           $expectedHash = 'db9a1038bbc0e53fef24f423fd609979bd578e942f1be1198db186d1c42652a3'
-          Invoke-WebRequest -Uri $uri -OutFile $setup
+          & curl.exe --fail --location --retry 3 --retry-delay 2 --output $setup $uri
+          if ($LASTEXITCODE -ne 0) {
+            throw "NSIS download failed with curl exit code $LASTEXITCODE."
+          }
+          if ((Get-Item -LiteralPath $setup).Length -lt 1000000) {
+            throw 'NSIS download is unexpectedly small; refusing to run it.'
+          }
           $actualHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualHash -ne $expectedHash) {
             throw "NSIS 3.13 SHA-256 mismatch: $actualHash"
