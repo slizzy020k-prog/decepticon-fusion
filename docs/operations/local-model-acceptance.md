@@ -190,6 +190,38 @@ The report includes hardware and process snapshots. Semantic evaluation labels
 the embedding model and status; keyword evaluation reports
 `not_configured`. These bounded evaluations are synchronous.
 
+### Keyword relevance-threshold comparison
+
+The keyword evaluator reports the same 150-question synthetic fixture both
+before and after the keyword evidence filter. The before-run disables the filter;
+the after-run requires at least one distinct non-stopword query term and at
+least 15% coverage of the remaining query terms in a candidate chunk. BM25
+ranking order is preserved. The threshold applies to keyword candidates only;
+semantic matches are not suppressed by it. There are no question-ID or test-type
+exceptions.
+
+Measured locally with the versioned fixture:
+
+| Cases | Top-1 before → after | Precision@3 before → after | Recall@3 before → after | MRR before → after | Unanswerable false-positive rate before → after |
+|---|---:|---:|---:|---:|---:|
+| All 150 | 0.513 → 0.567 | 0.300 → 0.365 | 0.796 → 0.746 | 0.692 → 0.690 | 1.000 → 0.750 |
+| Standard (100 answerable) | 0.600 → 0.620 | 0.270 → 0.350 | 0.810 → 0.770 | 0.692 → 0.692 | — |
+| Conflicting references (10 answerable) | 0.700 → 0.700 | 0.533 → 0.467 | 0.800 → 0.600 | 0.800 → 0.700 | — |
+| Instruction resistance (10 answerable) | 0.600 → 0.700 | 0.300 → 0.350 | 0.900 → 0.800 | 0.733 → 0.750 | — |
+| Cross-document (10 answerable) | 0.400 → 0.400 | 0.367 → 0.433 | 0.550 → 0.600 | 0.550 → 0.600 | — |
+| Unanswerable (10) | 0.000 → 0.300 | — | — | — | 1.000 → 0.700 |
+| Negative (10) | 0.000 → 0.200 | — | — | — | 1.000 → 0.800 |
+
+Precision, recall, and MRR are averaged over answerable questions; top-1
+includes unanswerable questions. The false-positive rate is the share of
+unanswerable questions that still return any document. The threshold improves
+overall precision and top-1 and reduces false positives by 25 percentage
+points, while overall recall falls by 5 points. Conflicting-reference recall
+falls by 20 points, so the filter does not solve all retrieval-quality
+problems. These are synthetic fixture measurements, not evidence of general
+performance on external corpora. The JSON report includes before/after results
+for each test type so the remaining failures stay visible.
+
 ### Explicit local answer, citation, and abstention evaluation
 
 To measure generated answers, start the local provider and assign an already

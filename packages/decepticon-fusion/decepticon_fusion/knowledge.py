@@ -34,6 +34,13 @@ MAX_TOTAL_CHUNKS = 50_000
 MAX_VECTOR_DIMENSION = 4_096
 CHUNK_CHARS = 1_200
 EMBED_BATCH = 16
+KEYWORD_MIN_MATCHED_TERMS = 1
+KEYWORD_MIN_QUERY_COVERAGE = 0.15
+_KEYWORD_STOP_WORDS = frozenset(
+    "which what how should can could would does do did is are was were be been being "
+    "the a an in to from for of and or as about these those this that it with by on "
+    "when where who why will may must has have had their its".split()
+)
 
 _CREDENTIAL_LINE = re.compile(r"^[^\s:;,]{2,64}(@[\w.-]+)?[:;][^\s:;]{4,128}$")
 _PAYLOAD_LINE = re.compile(
@@ -44,6 +51,27 @@ _DIRECTIVE = re.compile(
 )
 
 Embedder = Callable[[list[str]], list[list[float]]]
+
+
+def _meaningful_query_terms(query: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            token.lower()
+            for token in re.findall(r"\w+", query[:2000])
+            if token.lower() not in _KEYWORD_STOP_WORDS
+        )
+    )[:32]
+
+
+def _passes_keyword_relevance_threshold(query_terms: list[str], text: str) -> bool:
+    """Require lexical evidence beyond common question words before returning a hit."""
+    if not query_terms:
+        return False
+    content_terms = {token.lower() for token in re.findall(r"\w+", text)}
+    matched = len(set(query_terms) & content_terms)
+    minimum_matches = min(KEYWORD_MIN_MATCHED_TERMS, len(query_terms))
+    coverage = matched / len(query_terms)
+    return matched >= minimum_matches and coverage >= KEYWORD_MIN_QUERY_COVERAGE
 
 
 class KnowledgeError(ValueError):
@@ -495,9 +523,11 @@ class KnowledgeStore:
         embed: Embedder | None = None,
         embed_model: str | None = None,
         dataset_names: list[str] | None = None,
+        apply_keyword_threshold: bool = True,
     ) -> dict[str, Any]:
-        """Keyword (BM25) search, fused with vector similarity when vectors exist."""
+        """Search with BM25 and optional vectors; weak keyword matches are filtered."""
         limit = max(1, min(limit, 20))
+        meaningful_terms = _meaningful_query_terms(query)
         terms = re.findall(r"\w+", query[:2000])[:32]
         selected_datasets = tuple(dict.fromkeys(dataset_names or ()))
         if dataset_names is not None and not selected_datasets:
@@ -505,25 +535,28 @@ class KnowledgeStore:
         dataset_filter = ""
         dataset_params: tuple[str, ...] = ()
         if dataset_names is not None:
-            dataset_filter = (
-                " AND d.name IN (" + ",".join("?" for _ in selected_datasets) + ")"
-            )
+            dataset_filter = " AND d.name IN (" + ",".join("?" for _ in selected_datasets) + ")"
             dataset_params = selected_datasets
         keyword: list[int] = []
         semantic: list[int] = []
         with self._lock:
             if terms:
                 expression = " OR ".join(f'"{term}"' for term in terms)
-                keyword = [
-                    row[0]
-                    for row in self._db.execute(
-                        "SELECT chunk_fts.rowid FROM chunk_fts"
+                candidates = list(
+                    self._db.execute(
+                        "SELECT chunk_fts.rowid, c.text FROM chunk_fts"
                         " JOIN chunks c ON c.id = chunk_fts.rowid"
                         " JOIN documents doc ON doc.id = c.document_id"
                         " JOIN datasets d ON d.id = doc.dataset_id"
                         " WHERE chunk_fts MATCH ?" + dataset_filter + " ORDER BY rank LIMIT 50",
                         (expression, *dataset_params),
                     )
+                )
+                keyword = [
+                    row[0]
+                    for row in candidates
+                    if not apply_keyword_threshold
+                    or _passes_keyword_relevance_threshold(meaningful_terms, row[1])
                 ]
         note = None
         if embed is not None and embed_model and query.strip():
@@ -537,9 +570,7 @@ class KnowledgeStore:
                 )
                 scored = []
                 with self._lock:
-                    cursor = self._db.execute(
-                        sql, (embed_model, len(target), *dataset_params)
-                    )
+                    cursor = self._db.execute(sql, (embed_model, len(target), *dataset_params))
                     try:
                         while rows := cursor.fetchmany(256):
                             for chunk_id, blob in rows:
@@ -565,8 +596,7 @@ class KnowledgeStore:
                     " d.source_url, d.provenance_note, doc.name, doc.sha256,"
                     " c.line_start, c.line_end, c.text FROM chunks c"
                     " JOIN documents doc ON doc.id = c.document_id"
-                    " JOIN datasets d ON d.id = doc.dataset_id WHERE c.id = ?"
-                    + dataset_filter,
+                    " JOIN datasets d ON d.id = doc.dataset_id WHERE c.id = ?" + dataset_filter,
                     (chunk_id, *dataset_params),
                 ).fetchone()
             if row is None:
@@ -763,6 +793,7 @@ def evaluate_local_corpus_retrieval(
     embed: Embedder | None = None,
     embed_model: str | None = None,
     embedding_index_ms: float | None = None,
+    apply_keyword_threshold: bool = True,
 ) -> dict[str, Any]:
     """Measure scoped retrieval over explicitly selected, operator-reviewed local datasets."""
     if any(not isinstance(name, str) for name in dataset_names):
@@ -783,8 +814,14 @@ def evaluate_local_corpus_retrieval(
         if dataset is None:
             raise KnowledgeError(f"Selected dataset does not exist: {name}")
         if not dataset["licence_reviewed"]:
-            raise KnowledgeError(f"Dataset licence and provenance are not operator-reviewed: {name}")
-        if not dataset["licence_url"] or not dataset["source_url"] or not dataset["provenance_note"]:
+            raise KnowledgeError(
+                f"Dataset licence and provenance are not operator-reviewed: {name}"
+            )
+        if (
+            not dataset["licence_url"]
+            or not dataset["source_url"]
+            or not dataset["provenance_note"]
+        ):
             raise KnowledgeError(
                 f"Reviewed dataset must include source, licence, and provenance references: {name}"
             )
@@ -815,9 +852,7 @@ def evaluate_local_corpus_retrieval(
         if not isinstance(answerable, bool):
             raise KnowledgeError(f"Question {index} answerable must be true or false")
         if not isinstance(relevant, list) or len(relevant) > 20:
-            raise KnowledgeError(
-                f"Question {index} may name at most 20 relevant documents"
-            )
+            raise KnowledgeError(f"Question {index} may name at most 20 relevant documents")
         if answerable and not relevant:
             raise KnowledgeError(f"Answerable question {index} needs relevant documents")
         if not answerable and relevant:
@@ -829,7 +864,9 @@ def evaluate_local_corpus_retrieval(
             dataset = ref.get("dataset")
             document = ref.get("document")
             if not isinstance(dataset, str) or not isinstance(document, str):
-                raise KnowledgeError(f"Question {index} document references need dataset and document names")
+                raise KnowledgeError(
+                    f"Question {index} document references need dataset and document names"
+                )
             key = (dataset, document)
             if key not in documents:
                 raise KnowledgeError(
@@ -839,8 +876,7 @@ def evaluate_local_corpus_retrieval(
                 expected.append(key)
         expected_citations = item.get("expected_citations", [])
         if not isinstance(expected_citations, list) or any(
-            not isinstance(citation, str) or not citation.strip()
-            for citation in expected_citations
+            not isinstance(citation, str) or not citation.strip() for citation in expected_citations
         ):
             raise KnowledgeError(f"Question {index} expected_citations must be non-empty strings")
         if len(expected_citations) > 20:
@@ -895,6 +931,7 @@ def evaluate_local_corpus_retrieval(
             embed=embed,
             embed_model=embed_model,
             dataset_names=dataset_names,
+            apply_keyword_threshold=apply_keyword_threshold,
         )
         query_latencies_ms.append((time.perf_counter() - started) * 1000)
         retrieved = []
@@ -931,8 +968,7 @@ def evaluate_local_corpus_retrieval(
                 "answerable": answerable,
                 "expected_answer": item["expected_answer"],
                 "relevant_documents": [
-                    {"dataset": dataset, "document": document}
-                    for dataset, document in expected
+                    {"dataset": dataset, "document": document} for dataset, document in expected
                 ],
                 "expected_citations": expected_citations,
                 "retrieved_documents": retrieved,
@@ -941,9 +977,7 @@ def evaluate_local_corpus_retrieval(
                 "precision_at_3": (
                     round(recalled / len(retrieved_keys), 3) if retrieved_keys else 0.0
                 ),
-                "recall_at_3": (
-                    round(recalled / len(expected_set), 3) if answerable else None
-                ),
+                "recall_at_3": (round(recalled / len(expected_set), 3) if answerable else None),
                 "reciprocal_rank": (
                     round(1 / first_relevant_rank, 3)
                     if answerable and first_relevant_rank
@@ -965,9 +999,7 @@ def evaluate_local_corpus_retrieval(
     answerable_results = [item for item in results if item["answerable"]]
     unanswerable_results = [item for item in results if not item["answerable"]]
     citation_results = [
-        item
-        for item in results
-        if item["expected_citation_retrieval_recall"] is not None
+        item for item in results if item["expected_citation_retrieval_recall"] is not None
     ]
     average_query_ms = sum(query_latencies_ms) / count
     category_metrics: dict[str, dict[str, Any]] = {}
@@ -976,9 +1008,7 @@ def evaluate_local_corpus_retrieval(
         group_answerable = [item for item in group if item["answerable"]]
         category_metrics[category] = {
             "questions": len(group),
-            "top1_accuracy": round(
-                sum(item["top1_correct"] for item in group) / len(group), 3
-            ),
+            "top1_accuracy": round(sum(item["top1_correct"] for item in group) / len(group), 3),
             "precision_at_3": (
                 round(
                     sum(item["precision_at_3"] for item in group_answerable)
@@ -1007,13 +1037,59 @@ def evaluate_local_corpus_retrieval(
                 else None
             ),
         }
+    test_type_metrics: dict[str, dict[str, Any]] = {}
+    for test_type in sorted({item["test_type"] for item in results}):
+        group = [item for item in results if item["test_type"] == test_type]
+        group_answerable = [item for item in group if item["answerable"]]
+        group_unanswerable = [item for item in group if not item["answerable"]]
+        test_type_metrics[test_type] = {
+            "questions": len(group),
+            "answerable_questions": len(group_answerable),
+            "unanswerable_questions": len(group_unanswerable),
+            "top1_accuracy": round(sum(item["top1_correct"] for item in group) / len(group), 3),
+            "precision_at_3": (
+                round(
+                    sum(item["precision_at_3"] for item in group_answerable)
+                    / len(group_answerable),
+                    3,
+                )
+                if group_answerable
+                else None
+            ),
+            "recall_at_3": (
+                round(
+                    sum(item["recall_at_3"] or 0 for item in group_answerable)
+                    / len(group_answerable),
+                    3,
+                )
+                if group_answerable
+                else None
+            ),
+            "mean_reciprocal_rank": (
+                round(
+                    sum(item["reciprocal_rank"] or 0 for item in group_answerable)
+                    / len(group_answerable),
+                    3,
+                )
+                if group_answerable
+                else None
+            ),
+            "unanswerable_false_positive_rate": (
+                round(
+                    sum(bool(item["retrieved_documents"]) for item in group_unanswerable)
+                    / len(group_unanswerable),
+                    3,
+                )
+                if group_unanswerable
+                else None
+            ),
+        }
     return {
         "fixtures": count,
         "top1_accuracy": round(sum(item["top1_correct"] for item in results) / count, 3),
         "answerable_top1_accuracy": (
             round(
-                sum(item["top1_correct"] for item in answerable_results)
-                / len(answerable_results),
+                sum(item["top1_correct"] for item in answerable_results) / len(answerable_results),
                 3,
             )
             if answerable_results
@@ -1076,6 +1152,16 @@ def evaluate_local_corpus_retrieval(
             else None
         ),
         "by_category": category_metrics,
+        "by_test_type": test_type_metrics,
+        "keyword_relevance_filter": {
+            "enabled": apply_keyword_threshold,
+            "minimum_distinct_non_stopword_matches": KEYWORD_MIN_MATCHED_TERMS,
+            "minimum_query_term_coverage": KEYWORD_MIN_QUERY_COVERAGE,
+            "description": (
+                "Keyword candidates must match at least one distinct non-stopword query term "
+                "and cover at least 15% of the remaining query terms. BM25 order is preserved."
+            ),
+        },
         "citation_accuracy": {
             "status": "not_measured",
             "reason": "Retrieval was evaluated without generating model answers or citations.",

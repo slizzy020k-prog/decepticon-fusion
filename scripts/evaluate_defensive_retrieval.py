@@ -137,6 +137,35 @@ def main() -> int:
                 questions=questions,
                 corpus_metadata=metadata,
             )
+            baseline = evaluate_local_corpus_retrieval(
+                store,
+                dataset_names=[dataset_name],
+                questions=questions,
+                corpus_metadata=metadata,
+                apply_keyword_threshold=False,
+            )
+            comparison_metrics = (
+                "top1_accuracy",
+                "precision_at_3",
+                "recall_at_3",
+                "mean_reciprocal_rank",
+                "unanswerable_false_positive_rate",
+            )
+            reports["keyword"]["keyword_threshold_comparison"] = {
+                "question_count": len(questions),
+                "before": {
+                    **{key: baseline[key] for key in comparison_metrics},
+                    "by_test_type": baseline["by_test_type"],
+                },
+                "after": {
+                    **{key: reports["keyword"][key] for key in comparison_metrics},
+                    "by_test_type": reports["keyword"]["by_test_type"],
+                },
+                "note": (
+                    "Before disables the keyword evidence filter; after applies the documented "
+                    "one-term minimum and 15% query coverage threshold. Both score the same fixture."
+                ),
+            }
         if args.mode in {"semantic", "both"} and selected:
             embed, model = selected
             reports["semantic"] = evaluate_local_corpus_retrieval(

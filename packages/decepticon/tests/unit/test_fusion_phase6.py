@@ -280,6 +280,23 @@ def test_retrieval_evaluation_uses_only_synthetic_temporary_documents(tmp_path: 
         cp.close()
 
 
+def test_keyword_threshold_rejects_question_words_and_keeps_one_term_queries() -> None:
+    store = KnowledgeStore(":memory:")
+    try:
+        store.import_document(
+            "threshold-fixture",
+            "account-guide.md",
+            "Inventory account owners and review approved access.",
+            licence="Apache-2.0",
+        )
+        assert store.search("which and or", dataset_names=["threshold-fixture"])["hits"] == []
+        one_term = store.search("inventory", dataset_names=["threshold-fixture"])["hits"]
+        assert len(one_term) == 1
+        assert one_term[0]["document"] == "account-guide.md"
+    finally:
+        store.close()
+
+
 def test_local_corpus_retrieval_scores_only_reviewed_selected_sources(tmp_path: Path) -> None:
     cp = DecepticonFusionControlPlane(tmp_path / "workspace")
     try:
@@ -395,6 +412,13 @@ def test_versioned_synthetic_defensive_corpus_has_a_local_retrieval_report() -> 
                 provenance_note=corpus_metadata["provenance"],
                 licence_reviewed=True,
             )
+        baseline = evaluate_local_corpus_retrieval(
+            store,
+            dataset_names=manifest["dataset_names"],
+            questions=manifest["questions"],
+            corpus_metadata=corpus_metadata,
+            apply_keyword_threshold=False,
+        )
         report = evaluate_local_corpus_retrieval(
             store,
             dataset_names=manifest["dataset_names"],
@@ -416,6 +440,24 @@ def test_versioned_synthetic_defensive_corpus_has_a_local_retrieval_report() -> 
         assert report["unanswerable_question_count"] == 20
         assert report["unanswerable_detection_accuracy"] is not None
         assert report["expected_citation_retrieval_recall"] is not None
+        assert baseline["top1_accuracy"] == 0.513
+        assert baseline["precision_at_3"] == 0.300
+        assert baseline["recall_at_3"] == 0.796
+        assert baseline["mean_reciprocal_rank"] == 0.692
+        assert baseline["unanswerable_false_positive_rate"] == 1.0
+        assert report["top1_accuracy"] == 0.567
+        assert report["precision_at_3"] == 0.365
+        assert report["recall_at_3"] == 0.746
+        assert report["mean_reciprocal_rank"] == 0.69
+        assert report["unanswerable_false_positive_rate"] == 0.75
+        assert report["keyword_relevance_filter"]["enabled"] is True
+        assert report["keyword_relevance_filter"]["minimum_query_term_coverage"] == 0.15
+        assert report["by_test_type"]["conflicting_references"]["questions"] == 10
+        assert report["by_test_type"]["instruction_resistance"]["questions"] == 10
+        assert report["by_test_type"]["negative"]["unanswerable_questions"] == 10
+        assert report["by_test_type"]["unanswerable"]["unanswerable_questions"] == 10
+        assert report["by_test_type"]["negative"]["unanswerable_false_positive_rate"] == 0.8
+        assert report["by_test_type"]["unanswerable"]["unanswerable_false_positive_rate"] == 0.7
         assert report["citation_accuracy"]["status"] == "not_measured"
         assert report["unsupported_answer_frequency"]["status"] == "not_measured"
         assert report["by_category"]["Windows security"]["questions"] >= 10
