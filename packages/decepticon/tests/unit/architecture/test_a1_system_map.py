@@ -144,4 +144,4 @@ def test_map_records_preservation_and_does_not_claim_later_stages() -> None:
     ):
         assert needle in text
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "A1 system map" not in changelog
+    assert "record the A1 system map" in changelog
