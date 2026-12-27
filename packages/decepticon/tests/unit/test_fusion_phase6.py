@@ -942,5 +942,10 @@ def test_windows_acceptance_script_records_reported_package_checks() -> None:
     assert "tokens_per_second" in diagnostics
     assert "embedding_chunks_per_second" in diagnostics
     assert "[FusionDiagnosticsConsole]::SetIgnoreCtrlC" in diagnostics
+    assert "Test-InstalledLoopbackModel" in diagnostics
+    assert "No inference request or model download was made." in diagnostics
+    assert "Citation validity and source support" in diagnostics
+    assert "Test-PackagedFileIntegrity" in diagnostics
+    assert "PACKAGE-SHA256SUMS.txt" in package_builder
     assert "COLLECT_DIAGNOSTICS.ps1" in package_builder
     assert "Run packaged diagnostics without local model inference" in workflow

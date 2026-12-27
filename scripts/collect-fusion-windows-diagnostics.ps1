@@ -94,6 +94,55 @@ function Add-ResourceSample {
     }
 }
 
+function Test-PackagedFileIntegrity {
+    param([Parameter(Mandatory)][string]$ExecutablePath)
+
+    $packageRoot = [IO.Path]::GetDirectoryName($ExecutablePath)
+    $manifestPath = Join-Path $packageRoot 'PACKAGE-SHA256SUMS.txt'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        Add-Check -Name 'Packaged file integrity' -Status 'NOT RUN' `
+            -Details 'No package hash manifest was found beside the application executable.'
+        Add-Metric -Name 'Verified packaged files' -Value 'NOT MEASURED; manifest unavailable'
+        return
+    }
+
+    $rootPrefix = $packageRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) +
+        [IO.Path]::DirectorySeparatorChar
+    $verified = 0
+    try {
+        foreach ($line in Get-Content -LiteralPath $manifestPath) {
+            $entry = [regex]::Match($line, '^([a-fA-F0-9]{64})  (.+)$')
+            if (-not $entry.Success) {
+                throw 'The package hash manifest contains an invalid entry.'
+            }
+            $relative = $entry.Groups[2].Value.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $filePath = [IO.Path]::GetFullPath((Join-Path $packageRoot $relative))
+            if (-not $filePath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'A package hash entry resolves outside the application directory.'
+            }
+            if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+                throw "Packaged file is missing: $relative"
+            }
+            $actual = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash
+            if ($actual -ine $entry.Groups[1].Value) {
+                throw "Packaged file hash mismatch: $relative"
+            }
+            $verified++
+        }
+        if ($verified -eq 0) {
+            throw 'The package hash manifest contains no files.'
+        }
+    } catch {
+        Add-Check -Name 'Packaged file integrity' -Status 'FAIL' -Details $_.Exception.Message
+        Add-Metric -Name 'Verified packaged files' -Value "failed after $verified files"
+        throw
+    }
+
+    Add-Check -Name 'Packaged file integrity' -Status 'PASS' `
+        -Details "Verified $verified packaged file hashes against the included manifest."
+    Add-Metric -Name 'Verified packaged files' -Value $verified
+}
+
 function Invoke-TrackedApiRequest {
     param(
         [Parameter(Mandatory)][string]$Uri,
@@ -159,6 +208,25 @@ function Resolve-LocalAssignment {
     return [pscustomobject]@{ Provider = $providerName; Model = $modelId }
 }
 
+function Test-InstalledLoopbackModel {
+    param([AllowNull()]$Assignment)
+
+    if (-not $Assignment) {
+        return $false
+    }
+    try {
+        $provider = [Uri]::EscapeDataString($Assignment.Provider)
+        $inventory = Invoke-RestMethod `
+            -Uri "$baseUrl/api/models/providers/$provider/discover" `
+            -Method Post `
+            -TimeoutSec 60
+        return @($inventory.models | Where-Object { $_.model_id -eq $Assignment.Model }).Count -gt 0
+    } catch {
+        # Do not include provider URLs, model names, or exception text in the report.
+        return $false
+    }
+}
+
 function Stop-FusionGracefully {
     if (-not $script:fusionProcess) {
         Add-Check -Name 'Application shutdown' -Status 'NOT RUN' -Details 'No diagnostic-owned application process was started.'
@@ -212,6 +280,7 @@ function Write-Report {
     } else {
         "$($script:peakVramUsedMb) MiB across detected NVIDIA GPUs"
     }
+    $peakSharedGpuText = 'NOT MEASURED; no reliable shared-memory counter is collected'
     $lines = @(
         '# Decepticon Fusion Windows Diagnostics'
         ''
@@ -238,6 +307,7 @@ function Write-Report {
         "| Peak Fusion process working set | $peakFusionText |"
         "| Peak system RAM used | $peakRamText |"
         "| Peak dedicated VRAM used | $peakVramText |"
+        "| Peak shared GPU memory | $peakSharedGpuText |"
         ''
         '## Benchmark metrics'
         ''
@@ -291,13 +361,16 @@ try {
             Select-Object -ExpandProperty Name
     )
     $totalRamGb = [math]::Round([double]$os.TotalVisibleMemorySize / 1MB, 2)
+    $availableRamGb = [math]::Round([double]$os.FreePhysicalMemory / 1MB, 2)
     $osIsWindows11 = $os.Caption -match 'Windows 11' -and [int]$os.BuildNumber -ge 22000
     $script:hardwareRows = @(
         [pscustomobject]@{ Name = 'Operating system'; Value = "$($os.Caption), build $($os.BuildNumber)" }
         [pscustomobject]@{ Name = 'CPU'; Value = "$($cpu.Name), $($cpu.NumberOfCores) cores / $($cpu.NumberOfLogicalProcessors) logical processors" }
         [pscustomobject]@{ Name = 'Installed RAM'; Value = "$totalRamGb GiB" }
+        [pscustomobject]@{ Name = 'Available RAM at start'; Value = "$availableRamGb GiB" }
         [pscustomobject]@{ Name = 'Display adapters'; Value = if ($videoAdapters.Count) { $videoAdapters -join ', ' } else { 'not detected' } }
         [pscustomobject]@{ Name = 'NVIDIA GPU inventory'; Value = 'see details below when nvidia-smi is installed' }
+        [pscustomobject]@{ Name = 'Shared GPU memory'; Value = 'NOT MEASURED; not inferred from dedicated VRAM' }
     )
     Add-Check -Name 'Windows compatibility' -Status $(if ($osIsWindows11) { 'PASS' } else { 'INFO' }) `
         -Details "Detected $($os.Caption), build $($os.BuildNumber); the target is Windows 11."
@@ -333,6 +406,22 @@ try {
     if (-not (Test-Path -LiteralPath $ApplicationPath -PathType Leaf)) {
         throw 'Fusion executable not found. Run this script from the portable package folder or pass -ApplicationPath.'
     }
+    $buildInfoPath = Join-Path (Split-Path -Parent $ApplicationPath) 'BUILD-INFO.txt'
+    $versionLine = if (Test-Path -LiteralPath $buildInfoPath -PathType Leaf) {
+        Get-Content -LiteralPath $buildInfoPath |
+            Where-Object { $_ -match '^package_version=' } |
+            Select-Object -First 1
+    } else {
+        $null
+    }
+    $applicationVersion = if ($versionLine -match '^package_version=([0-9A-Za-z.+!-]+)$') {
+        $Matches[1]
+    } else {
+        'NOT MEASURED; build metadata unavailable'
+    }
+    Add-Metric -Name 'Application version' -Value $applicationVersion
+    Test-PackagedFileIntegrity -ExecutablePath $ApplicationPath
+
     $existingListener = @(
         Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
     )
@@ -402,11 +491,49 @@ public static class FusionDiagnosticsConsole
         -Details "Passed=$($smoke.passed); checks=$(@($smoke.checks).Count); failed=$($smokeFailures.Count) ($failedNames); external/model requests=$($smoke.external_requests)/$($smoke.model_requests); databases=$(@($setup.databases | Where-Object exists).Count)/$(@($setup.databases).Count)."
 
     Add-Metric -Name 'Installed system RAM' -Value "$totalRamGb GiB"
+    Add-Metric -Name 'Available system RAM at start' -Value "$availableRamGb GiB"
     $models = Invoke-RestMethod -Uri "$baseUrl/api/models" -TimeoutSec 15
+    $localProviders = @($models.providers | Where-Object { $_.enabled -and $_.is_local })
+    $discoveredModels = @($models.models)
     $chatAssignment = Resolve-LocalAssignment -Models $models -Role 'defensive_security'
     $embeddingAssignment = Resolve-LocalAssignment -Models $models -Role 'embeddings'
+    $chatModelInstalled = $false
+    $embeddingModelInstalled = $false
+    if ($RunLocalBenchmarks) {
+        $chatModelInstalled = Test-InstalledLoopbackModel -Assignment $chatAssignment
+        $embeddingModelInstalled = Test-InstalledLoopbackModel -Assignment $embeddingAssignment
+    }
+    $assignedRoles = @(
+        $models.role_assignments.PSObject.Properties |
+            Where-Object { $_.Value -and "$($_.Value)" -match ':' }
+    )
+    Add-Metric -Name 'Enabled loopback providers (configured)' -Value $localProviders.Count
+    Add-Metric -Name 'Discovered model entries' -Value $discoveredModels.Count
+    Add-Metric -Name 'Assigned model roles' -Value $assignedRoles.Count
+    Add-Metric -Name 'Assigned chat model present in local provider inventory' `
+        -Value $(if (-not $RunLocalBenchmarks) { 'NOT CHECKED; local benchmarks were not opted into' } elseif ($chatModelInstalled) { 'yes' } else { 'no or provider unavailable' })
+    Add-Metric -Name 'Assigned embedding model present in local provider inventory' `
+        -Value $(if (-not $RunLocalBenchmarks) { 'NOT CHECKED; local benchmarks were not opted into' } elseif ($embeddingModelInstalled) { 'yes' } else { 'no or provider unavailable' })
+    Add-Check -Name 'Local provider availability' -Status 'INFO' `
+        -Details "Found $($localProviders.Count) enabled loopback provider configurations and $($discoveredModels.Count) previously discovered model entries. Explicit benchmark mode checks provider inventories without downloading models."
 
-    if ($RunLocalBenchmarks -and $chatAssignment) {
+    $knowledge = Invoke-RestMethod -Uri "$baseUrl/api/knowledge" -TimeoutSec 15
+    $knowledgeDatasets = @($knowledge.datasets)
+    $indexedChunks = ($knowledgeDatasets | Measure-Object -Property chunks -Sum).Sum
+    $pendingEmbeddingChunks = ($knowledgeDatasets | Measure-Object -Property pending_chunks -Sum).Sum
+    $indexingFailures = @($knowledgeDatasets | Where-Object { $_.embed_error }).Count
+    Add-Metric -Name 'Knowledge-base dataset count' -Value $knowledgeDatasets.Count
+    Add-Metric -Name 'Knowledge-base indexed chunks' -Value $(if ($null -eq $indexedChunks) { 0 } else { $indexedChunks })
+    Add-Metric -Name 'Knowledge-base pending embedding chunks' -Value $(if ($null -eq $pendingEmbeddingChunks) { 0 } else { $pendingEmbeddingChunks })
+    Add-Metric -Name 'Knowledge-base embedding failures' -Value $indexingFailures
+    Add-Check -Name 'Knowledge-base health' -Status 'INFO' `
+        -Details "Reported counts only; datasets=$($knowledgeDatasets.Count), indexed chunks=$(if ($null -eq $indexedChunks) { 0 } else { $indexedChunks }), pending embeddings=$(if ($null -eq $pendingEmbeddingChunks) { 0 } else { $pendingEmbeddingChunks }), indexing failures=$indexingFailures. Dataset names and document contents are excluded."
+    Add-Metric -Name 'Citation validity and source support' `
+        -Value 'NOT MEASURED; retrieval-only diagnostics do not generate answers or verify passage support'
+    Add-Check -Name 'Citation support review' -Status 'NOT RUN' `
+        -Details 'The diagnostic does not generate RAG answers or claim that retrieved passages support them.'
+
+    if ($RunLocalBenchmarks -and $chatAssignment -and $chatModelInstalled) {
         $modelBody = @{
             provider_name = $chatAssignment.Provider
             model_id = $chatAssignment.Model
@@ -422,15 +549,18 @@ public static class FusionDiagnosticsConsole
         Add-Metric -Name 'Time to first token' -Value "$($run.time_to_first_token_ms) ms"
         Add-Metric -Name 'Tokens per second' -Value $run.tokens_per_second
         Add-Check -Name 'Local model benchmark' -Status 'PASS' -Details 'One fixed benign prompt ran through the assigned enabled loopback model; generated text was not saved.'
+    } elseif ($RunLocalBenchmarks -and $chatAssignment) {
+        Add-Check -Name 'Local model benchmark' -Status 'NOT RUN' -Details 'The assigned chat model was not confirmed in the enabled loopback provider inventory. No inference request or model download was made.'
+        Add-Metric -Name 'Local inference latency, TTFT, tokens per second' -Value 'NOT MEASURED; assigned model was not confirmed installed'
     } elseif ($RunLocalBenchmarks) {
         Add-Check -Name 'Local model benchmark' -Status 'NOT RUN' -Details 'No enabled loopback model is assigned to defensive_security. The script did not download or select a model.'
-        Add-Metric -Name 'Local inference latency, TTFT, tokens per second' -Value 'not measured; no eligible local chat model is assigned'
+        Add-Metric -Name 'Local inference latency, TTFT, tokens per second' -Value 'NOT MEASURED; no eligible local chat model is assigned'
     } else {
         Add-Check -Name 'Local model benchmark' -Status 'NOT RUN' -Details 'Pass -RunLocalBenchmarks to explicitly run one inference with an already-assigned local model.'
         Add-Metric -Name 'Local inference latency, TTFT, tokens per second' -Value 'not measured; model benchmark was not opted into'
     }
 
-    if ($RunLocalBenchmarks -and $embeddingAssignment) {
+    if ($RunLocalBenchmarks -and $embeddingAssignment -and $embeddingModelInstalled) {
         $retrievalUri = "$baseUrl/api/knowledge/evaluate-retrieval?use_local_embeddings=true"
         $retrieval = Invoke-TrackedApiRequest -Uri $retrievalUri -Method 'Post'
         $mode = 'synthetic semantic retrieval'
@@ -455,6 +585,8 @@ public static class FusionDiagnosticsConsole
         Add-Check -Name 'Local embedding benchmark' -Status 'NOT RUN' -Details 'No enabled loopback model is assigned to embeddings; the report contains keyword retrieval only.'
     } elseif (-not $RunLocalBenchmarks) {
         Add-Check -Name 'Local embedding benchmark' -Status 'NOT RUN' -Details 'Pass -RunLocalBenchmarks to run synthetic semantic retrieval with the already-assigned local embedding model.'
+    } elseif (-not $embeddingModelInstalled) {
+        Add-Check -Name 'Local embedding benchmark' -Status 'NOT RUN' -Details 'The assigned embedding model was not confirmed in the enabled loopback provider inventory. No embedding request or model download was made.'
     } else {
         Add-Check -Name 'Local embedding benchmark' -Status 'PASS' -Details "The assigned loopback embedding model processed $($benchmark.embedding_chunks) synthetic text chunks."
     }
@@ -513,12 +645,23 @@ public static class FusionDiagnosticsConsole
     if ($script:logErrorSummary -eq 'not measured') {
         $script:logErrorSummary = if ($logCounts) { $logCounts -join ' ' } else { 'No startup error indicators detected.' }
     }
+    Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
+    $remainingLogs = @(
+        @($stdoutPath, $stderrPath) |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    )
+    Add-Check -Name 'Temporary diagnostic log cleanup' `
+        -Status $(if ($remainingLogs.Count -eq 0) { 'PASS' } else { 'INFO' }) `
+        -Details $(if ($remainingLogs.Count -eq 0) {
+            'Temporary startup logs were deleted after error indicators were counted.'
+        } else {
+            "Temporary startup log deletion did not complete for $($remainingLogs.Count) file(s); review before sharing."
+        })
     try {
         Write-Report
     } catch {
         Write-Error "Could not write the diagnostic report: $($_.Exception.Message)"
     }
-    Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "Diagnostic report: $reportPath"

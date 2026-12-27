@@ -111,10 +111,13 @@ weights.
 ## Diagnostics and acceptance
 
 The portable package includes `COLLECT_DIAGNOSTICS.ps1`. It requires PowerShell
-7 or newer. The normal run checks Windows, startup and shutdown, local
-dependencies, loopback behavior, synthetic indexing and retrieval, peak RAM,
-and NVIDIA resource telemetry when available. It does not read Knowledge Base
-documents or save generated model output.
+7 or newer. The normal run checks Windows compatibility, application version
+and packaged-file hashes, startup and shutdown, local dependencies, loopback
+behavior, local provider/model inventory counts, Knowledge Base health counts,
+synthetic indexing and retrieval, and peak RAM/VRAM telemetry when available.
+Shared GPU memory and citation support are marked **NOT MEASURED** when no
+reliable measurement is available. The report excludes provider URLs, dataset
+names, Knowledge Base documents, prompts and generated model output.
 
 To measure a local model, first assign an already-installed loopback model in
 Fusion, then explicitly opt in:
@@ -123,10 +126,12 @@ Fusion, then explicitly opt in:
 .\COLLECT_DIAGNOSTICS.ps1 -RunLocalBenchmarks
 ```
 
-The optional benchmark sends one fixed benign prompt to the assigned local chat
-model and evaluates synthetic text using the assigned local embedding model.
-It never downloads or changes model weights. Missing roles are reported as
-not run. The Markdown report is written to
+The optional benchmark first checks that each assigned model appears in its
+enabled loopback provider inventory. It sends one fixed benign prompt to an
+already-installed local chat model and evaluates synthetic text using an
+already-installed local embedding model. It never downloads or changes model
+weights. Missing or unavailable models are reported as not run. The Markdown
+report is written to
 `Documents\DecepticonFusionDiagnostics`; review it before sharing.
 
 Physical Windows 11 and RTX 3050 acceptance remains **PENDING LOCAL VALIDATION**

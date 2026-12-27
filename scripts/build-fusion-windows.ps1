@@ -117,6 +117,17 @@ try {
     ) | Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding ascii
 
     $packageRoot = (Resolve-Path -LiteralPath $package).Path
+    $packageManifest = Join-Path $packageRoot 'PACKAGE-SHA256SUMS.txt'
+    $packageManifestLines = Get-ChildItem -LiteralPath $packageRoot -File -Recurse -Force |
+        Where-Object { $_.FullName -ne $packageManifest } |
+        Sort-Object FullName |
+        ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath($packageRoot, $_.FullName).Replace('\', '/')
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $relative"
+        }
+    $packageManifestLines | Set-Content -LiteralPath $packageManifest -Encoding ascii
+
     $checksumLines = Get-ChildItem -LiteralPath $packageRoot -File -Recurse -Force |
         Sort-Object FullName |
         ForEach-Object {

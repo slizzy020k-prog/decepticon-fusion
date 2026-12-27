@@ -16,8 +16,15 @@
 7. Create a workspace backup before changing the workspace or removing the
    application.
 
-To produce an acceptance report, close any running Fusion instance and run
-`COLLECT_DIAGNOSTICS.ps1` with PowerShell 7. To opt in to a benchmark, add
-`-RunLocalBenchmarks` only after assigning models that you installed yourself.
-The report must be reviewed before upload. Physical Windows 11 / RTX 3050
-qualification remains **PENDING LOCAL VALIDATION**.
+To produce an acceptance report, close any running Fusion instance, open
+PowerShell 7 in the installed application folder, and run:
+
+```powershell
+.\COLLECT_DIAGNOSTICS.ps1
+```
+
+The report is saved under `Documents\DecepticonFusionDiagnostics`. To opt in to
+benchmarks, add `-RunLocalBenchmarks` only after assigning models that you
+installed yourself. The script checks the local provider inventory first and
+does not download weights. Review the report before upload. Physical Windows 11
+/ RTX 3050 qualification remains **PENDING LOCAL VALIDATION**.

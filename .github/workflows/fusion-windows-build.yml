@@ -142,7 +142,22 @@ jobs:
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
           if ($report) {
+            $reportText = Get-Content -LiteralPath $report.FullName -Raw
+            foreach ($requiredMarker in @(
+              'PENDING LOCAL VALIDATION',
+              'Application version',
+              'Verified packaged files',
+              'Knowledge-base dataset count',
+              'Citation validity and source support',
+              'Temporary diagnostic log cleanup'
+            )) {
+              if (-not $reportText.Contains($requiredMarker)) {
+                throw "Diagnostic report is missing required marker: $requiredMarker"
+              }
+            }
             Get-Content -LiteralPath $report.FullName
+          } else {
+            throw 'Packaged diagnostics did not generate a Markdown report.'
           }
           if ($diagnosticError) {
             throw "Packaged diagnostics failed: $diagnosticError"
