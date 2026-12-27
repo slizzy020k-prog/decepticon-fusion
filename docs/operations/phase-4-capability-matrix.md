@@ -13,22 +13,24 @@ Evidence labels:
 - **FILE** — static local file metadata inspection with no execution or extraction.
 - **LIVE** — real local inference or Windows 11 hardware run.
 
-No **LIVE** real-model, real-dataset, Windows 11 or RTX 3050 result is claimed.
+Target-machine acceptance for Windows 11 / RTX 3050 is **PENDING LOCAL
+VALIDATION**. No real-model, real-dataset or target-hardware result is claimed.
 
-Phase 6 local verification passed 76 Fusion unit tests, including the Chromium
-wizard/import/evaluation/artifact flow. Ruff check/format, Python compilation,
-and the browser-driver syntax check passed. Targeted type checks for the new
-catalogue, inspection, knowledge, and classification modules passed. The full
-package type check still reports two diagnostics outside those modules and six
-warnings. No hosted Actions run was started for this change.
+The held-out retrieval split and CLI path are covered by Phase 6 tests. The
+current evaluation uses 36 disjoint synthetic questions over the same 50
+synthetic documents as development. The real CLI run prints threshold-on/off
+metrics; an unsupported split is rejected. See
+[local model acceptance](local-model-acceptance.md) for the exact synthetic
+results and limitations.
 
-The exact-head Windows package workflow passed all six test groups and the
-packaged-app smoke checks on a hosted Windows Server runner. The first portable
-Windows x64 package, [v0.1.0](https://github.com/slizzy020k-prog/decepticon-fusion/releases/tag/v0.1.0),
-was published from commit `8f273179199ffe32d832cedf1444383650b15cde`; see the
-[workflow evidence](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51999343368).
-This verifies the hosted package path, not Windows 11 desktop behavior or target
-GPU performance.
+The full GitHub CI run for application commit `0967e608` passed on rerun after
+one transient Chromium startup timeout. The current main commit's required CI,
+workflow lint, dependency/security scans, OpenSSF Scorecard and TODO check passed.
+The [latest Windows workflow](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/52142716597)
+passed all seven test groups and package-preparation checks on a hosted Windows
+Server runner; see the run page for the graphical installer lifecycle result.
+This does not verify Windows 11 desktop behavior or target GPU performance.
+Physical Windows 11 / RTX 3050 acceptance is **PENDING LOCAL VALIDATION**.
 
 | Capability | Status and destination | Tests / runtime evidence | Limits |
 |---|---|---|---|
@@ -55,7 +57,7 @@ GPU performance.
 | First-run and local workspace management | Dashboard checklist reports local setup, workspace/database status, storage and backup inventory; restore writes to a separate workspace | SIM, LOOP, UI | The checklist does not install or configure providers; a restored workspace does not replace the active one. |
 | Static artifact inspection | Bounded file hash/header review and APK metadata summary; explicit evidence save stores only report metadata | FILE, SIM, UI | No archive extraction, decompilation or execution. Uploaded binaries are not persisted by default; APK coverage is limited and not malware detection. |
 | Capability inventory | Dashboard shows twelve pinned repository reviews, licence observations and safe boundaries; no new tool runtimes are installed | SRC, UI | A catalogue entry is a review record, not a security certification or operational integration. |
-| Local hardware profiles | LITE remains the 16 GB RAM / RTX 3050 target; CPU-only and higher-memory profiles remain supported | SIM for profile logic | No target Windows 11 / RTX 3050 performance, GPU allocation or 16 GB whole-process benchmark is claimed. |
+| Local hardware profiles | LITE remains the 16 GB RAM / RTX 3050 target; CPU-only and higher-memory profiles remain supported | SIM for profile logic | No target Windows 11 / RTX 3050 performance or 16 GB whole-process benchmark is claimed. Fusion's VRAM pressure telemetry uses NVIDIA `nvidia-smi`; AMD acceleration and shared GPU memory are not measured and depend on the configured local provider. |
 | Model training and dataset download | Not implemented by design | Code and API contract | The subsystem does not train models, change weights, or automatically download datasets. |
 
 ## Resource notes
