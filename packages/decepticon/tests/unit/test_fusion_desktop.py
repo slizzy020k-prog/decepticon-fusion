@@ -6,9 +6,7 @@ from pathlib import Path
 from decepticon_fusion import desktop
 
 
-def test_desktop_entrypoint_uses_the_selected_workspace(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_desktop_entrypoint_uses_the_selected_workspace(monkeypatch, tmp_path: Path) -> None:
     workspace = tmp_path / "private workspace"
     captured: list[str] = []
 
