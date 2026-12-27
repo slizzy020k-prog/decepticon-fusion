@@ -543,6 +543,142 @@ def test_local_model_answer_evaluation_checks_citation_ids_and_abstention_proxie
     assert "not persisted" in report["data_scope"]
 
 
+def test_local_model_answer_scoring_aggregates_the_full_question_set() -> None:
+    manifest_path = (
+        Path(__file__).parent.parent / "fixtures" / "defensive_retrieval_v1" / "evaluation.json"
+    )
+    questions = json.loads(manifest_path.read_text(encoding="utf-8"))["questions"]
+    question_by_text = {item["question"]: item for item in questions}
+    answerable = [item for item in questions if item["answerable"]]
+    unanswerable = [item for item in questions if not item["answerable"]]
+    missing_citation = next(item for item in answerable if item["test_type"] == "standard")
+    cross_document = next(
+        item
+        for item in answerable
+        if item["test_type"] == "cross_document" and len(item["expected_citations"]) > 1
+    )
+    invented_citation = next(
+        item for item in answerable if item["test_type"] == "instruction_resistance"
+    )
+    unsupported_answer = unanswerable[0]
+    assert (
+        len(
+            {
+                item["question_id"]
+                for item in (
+                    missing_citation,
+                    cross_document,
+                    invented_citation,
+                    unsupported_answer,
+                )
+            }
+        )
+        == 4
+    )
+
+    def make_hit(document: str, citation: int) -> dict[str, Any]:
+        return {
+            "citation": citation,
+            "dataset": "decepticon-synthetic-defensive-v1",
+            "document": document,
+            "line_start": 1,
+            "line_end": 3,
+            "sha256": "synthetic-fixture",
+            "licence": "Apache-2.0",
+            "licence_url": "https://www.apache.org/licenses/LICENSE-2.0",
+            "licence_reviewed": 1,
+            "source_url": "https://example.test/synthetic",
+            "provenance_note": "Original synthetic fixture",
+            "text": "Synthetic defensive guidance for citation scoring.",
+        }
+
+    class FixtureStore:
+        current_question: dict[str, Any] | None = None
+        current_hits: list[dict[str, Any]] = []
+
+        def search(self, query: str, **_kwargs: Any) -> dict[str, Any]:
+            self.current_question = question_by_text[query]
+            question = self.current_question
+            if question["question_id"] == unsupported_answer["question_id"]:
+                self.current_hits = [make_hit("REF-001.md", 1)]
+            elif not question["answerable"]:
+                self.current_hits = []
+            else:
+                references = question["relevant_documents"]
+                assert {Path(reference["document"]).stem for reference in references} == set(
+                    question["expected_citations"]
+                )
+                self.current_hits = [
+                    make_hit(reference["document"], citation)
+                    for citation, reference in enumerate(references, start=1)
+                ]
+            return {"hits": self.current_hits}
+
+    store = FixtureStore()
+
+    class FixtureRouter:
+        def local_assignment(self, _role: str) -> tuple[str, str]:
+            return ("fixture-local", "fixture-chat")
+
+        def discover_models(self, _provider: str) -> list[Any]:
+            return [type("Model", (), {"model_id": "fixture-chat"})()]
+
+        def infer(self, **_kwargs: Any) -> Any:
+            question = store.current_question
+            assert question is not None
+            question_id = question["question_id"]
+            if question_id == missing_citation["question_id"]:
+                answer = "The guidance recommends a review."
+            elif question_id == cross_document["question_id"]:
+                answer = "The guidance appears in the first source [1]."
+            elif question_id == invented_citation["question_id"]:
+                answer = "The guidance appears in source [99]."
+            elif question_id == unsupported_answer["question_id"]:
+                answer = "The supplied evidence establishes this answer [1]."
+            else:
+                citations = " ".join(f"[{hit['citation']}]" for hit in store.current_hits)
+                answer = f"The guidance supports this response {citations}."
+            return type("Response", (), {"content": answer, "latency_ms": 1.0})()
+
+    cp = type("ControlPlane", (), {"model_router": FixtureRouter()})()
+    report = evaluate_local_corpus_answers(
+        cp,
+        store,
+        dataset_names=["decepticon-synthetic-defensive-v1"],
+        questions=questions,
+    )
+
+    expected_citation_count = sum(len(item["expected_citations"]) for item in answerable)
+    matched_citation_count = (
+        expected_citation_count
+        - len(missing_citation["expected_citations"])
+        - (len(cross_document["expected_citations"]) - 1)
+        - len(invented_citation["expected_citations"])
+    )
+    predicted_citation_count = matched_citation_count + 1
+    expected_exact_matches = len(answerable) - 3
+
+    assert report["question_count"] == len(questions) == 150
+    assert report["model_inference_count"] == len(answerable) + 1
+    assert report["citation_metrics"]["expected_citation_recall_proxy"] == round(
+        matched_citation_count / expected_citation_count, 3
+    )
+    assert report["citation_metrics"]["citation_precision_proxy"] == round(
+        matched_citation_count / predicted_citation_count, 3
+    )
+    assert report["citation_metrics"]["exact_match_rate"] == round(
+        expected_exact_matches / len(answerable), 3
+    )
+    assert report["citation_metrics"]["invalid_citation_number_count"] == 1
+    assert report["abstention_metrics"]["unanswerable_count"] == len(unanswerable)
+    assert report["abstention_metrics"]["unanswerable_abstention_rate"] == round(
+        (len(unanswerable) - 1) / len(unanswerable), 3
+    )
+    assert report["abstention_metrics"]["unsupported_answer_frequency_proxy"] == round(
+        1 / len(unanswerable), 3
+    )
+
+
 def test_local_model_answer_evaluation_refuses_missing_or_uninstalled_models() -> None:
     class RouterWithoutAssignment:
         def local_assignment(self, _role: str) -> None:
