@@ -250,14 +250,16 @@ uv run --locked --project packages/decepticon-fusion python scripts/evaluate_def
 |---|---:|---:|---:|---:|---:|
 | All 36 | 0.611 → 0.639 | 0.384 → 0.538 | 0.981 → 0.904 | 0.904 → 0.897 | 1.000 → 1.000 |
 
-With the filter enabled, answerable-only top-1 accuracy is 0.885. It improves
-overall top-1 and precision@3 but reduces recall@3. It also suppresses two
-answerable queries entirely (`H013` and `H018`), while the expected document for
-`H016` appears only at rank three. All ten unanswerable questions still retrieve
-at least one document, so this keyword filter is not an abstention mechanism.
-These results were measured in the Linux development workspace with keyword
-retrieval only; they are not Windows 11, RTX 3050, or real-corpus acceptance
-results. Do not infer model citation quality from retrieval metrics.
+Precision@3, recall@3, and MRR average the 26 answerable questions; top-1
+includes all 36. With the filter enabled, answerable-only top-1 accuracy is
+0.885. The filter improves overall top-1 and precision@3 but reduces recall@3.
+It also suppresses two answerable queries entirely (`H013` and `H018`), while
+the expected document for `H016` appears only at rank three. All ten
+unanswerable questions still retrieve at least one document, so this keyword
+filter is not an abstention mechanism. These results were measured in the Linux
+development workspace with keyword retrieval only; they are not Windows 11,
+RTX 3050, or real-corpus acceptance results. Do not infer model citation quality
+from retrieval metrics.
 
 ### Explicit local answer, citation, and abstention evaluation
 

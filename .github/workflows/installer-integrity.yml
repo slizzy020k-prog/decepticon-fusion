@@ -7,6 +7,10 @@ on:
       - 'scripts/maintenance/check_public_installers.py'
   workflow_dispatch:
     inputs:
+      source_sha:
+        description: Reviewed Decepticon source commit containing the integrity checker (required for forks).
+        type: string
+        required: false
       release_tag:
         description: Reviewed latest final release tag (defaults to repository variable)
         type: string
@@ -36,6 +40,7 @@ permissions:
 
 jobs:
   check:
+    if: github.event_name != 'schedule' || github.repository == 'BitterSecurity/Decepticon'
     runs-on: ubuntu-latest
     env:
       CHECKOUT_SHA: ${{ github.repository == 'BitterSecurity/Decepticon' && github.sha || inputs.source_sha }}
