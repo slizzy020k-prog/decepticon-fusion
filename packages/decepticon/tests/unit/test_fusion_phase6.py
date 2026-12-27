@@ -597,8 +597,8 @@ def test_local_model_answer_scoring_aggregates_the_full_question_set() -> None:
         current_hits: list[dict[str, Any]] = []
 
         def search(self, query: str, **_kwargs: Any) -> dict[str, Any]:
-            self.current_question = question_by_text[query]
-            question = self.current_question
+            question = question_by_text[query]
+            self.current_question = question
             if question["question_id"] == unsupported_answer["question_id"]:
                 self.current_hits = [make_hit("REF-001.md", 1)]
             elif not question["answerable"]:
