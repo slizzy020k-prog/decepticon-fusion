@@ -24,8 +24,8 @@ metrics; an unsupported split is rejected. See
 results and limitations.
 
 The full GitHub CI run for application commit `0967e608` passed on rerun after
-one transient Chromium startup timeout. The current main commit's required CI,
-workflow lint, dependency/security scans, OpenSSF Scorecard and TODO check passed.
+one transient Chromium startup timeout. Commit `beec74a5` passed required CI,
+workflow lint, dependency/security scans, OpenSSF Scorecard and TODO checks.
 The [latest Windows workflow](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/52142716597)
 passed all seven test groups and package-preparation checks on a hosted Windows
 Server runner; see the run page for the graphical installer lifecycle result.
