@@ -623,5 +623,6 @@ def test_windows_acceptance_script_records_reported_package_checks() -> None:
     assert "time_to_first_token_ms" in diagnostics
     assert "tokens_per_second" in diagnostics
     assert "embedding_chunks_per_second" in diagnostics
+    assert "[FusionDiagnosticsConsole]::SetIgnoreCtrlC" in diagnostics
     assert "COLLECT_DIAGNOSTICS.ps1" in package_builder
     assert "Run packaged diagnostics without local model inference" in workflow

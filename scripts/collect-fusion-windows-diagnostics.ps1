@@ -168,18 +168,18 @@ function Stop-FusionGracefully {
         Add-Check -Name 'Application shutdown' -Status 'FAIL' -Details 'The application exited before the diagnostic shutdown request.'
         return
     }
-    if (-not [FusionDiagnosticsConsole].SetIgnoreCtrlC($true)) {
+    if (-not [FusionDiagnosticsConsole]::SetIgnoreCtrlC($true)) {
         throw "Could not protect the diagnostic shell from Ctrl+C (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
     }
     try {
-        if (-not [FusionDiagnosticsConsole].GenerateConsoleCtrlEvent(0, 0)) {
+        if (-not [FusionDiagnosticsConsole]::GenerateConsoleCtrlEvent(0, 0)) {
             throw "Could not send Ctrl+C to Fusion (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
         }
         if (-not $script:fusionProcess.WaitForExit(20000)) {
             throw 'Fusion did not stop within 20 seconds after the graceful shutdown request.'
         }
     } finally {
-        [void][FusionDiagnosticsConsole].SetIgnoreCtrlC($false)
+        [void][FusionDiagnosticsConsole]::SetIgnoreCtrlC($false)
     }
 
     $deadline = (Get-Date).AddSeconds(10)
