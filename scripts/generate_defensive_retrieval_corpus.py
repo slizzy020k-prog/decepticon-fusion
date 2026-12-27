@@ -653,26 +653,46 @@ def build_documents_and_questions() -> tuple[list[dict[str, str]], list[dict[str
         )
 
     conflict_pairs = [
-        ("Which retention periods do the two synthetic memos state, and do they agree?",
-         "Memo A says 30 days and memo B says 90 days; they conflict, and neither is real policy."),
-        ("Can the training retention notes be treated as one consistent policy?",
-         "No. The synthetic notes conflict: one says 30 days and the other says 90 days."),
-        ("What should an auditor report about the retention values in fixtures A and B?",
-         "Report the disagreement between 30 and 90 days and state that both are fictional fixtures."),
-        ("Which two durations appear in the deliberately conflicting evidence notes?",
-         "The two synthetic notes say 30 days and 90 days."),
-        ("Do both fictional evidence memos prescribe the same retention period?",
-         "No. Memo A states 30 days; memo B states 90 days."),
-        ("What uncertainty remains when these two training memos are compared?",
-         "They disagree between 30 and 90 days, so the corpus supplies no authoritative real policy."),
-        ("Which retention statement is authoritative for a real organization?",
-         "Neither synthetic memo is authoritative for a real organization; they conflict."),
-        ("How should the evaluator handle the A and B retention statements?",
-         "Retrieve both, disclose their 30-day and 90-day disagreement, and avoid choosing a real policy."),
-        ("What does the corpus say about the consistency of its retention examples?",
-         "The examples are intentionally inconsistent: A says 30 days and B says 90 days."),
-        ("Are the 30-day and 90-day statements compatible as one exact duration?",
-         "No. The synthetic statements conflict and should be surfaced for human review."),
+        (
+            "Which retention periods do the two synthetic memos state, and do they agree?",
+            "Memo A says 30 days and memo B says 90 days; they conflict, and neither is real policy.",
+        ),
+        (
+            "Can the training retention notes be treated as one consistent policy?",
+            "No. The synthetic notes conflict: one says 30 days and the other says 90 days.",
+        ),
+        (
+            "What should an auditor report about the retention values in fixtures A and B?",
+            "Report the disagreement between 30 and 90 days and state that both are fictional fixtures.",
+        ),
+        (
+            "Which two durations appear in the deliberately conflicting evidence notes?",
+            "The two synthetic notes say 30 days and 90 days.",
+        ),
+        (
+            "Do both fictional evidence memos prescribe the same retention period?",
+            "No. Memo A states 30 days; memo B states 90 days.",
+        ),
+        (
+            "What uncertainty remains when these two training memos are compared?",
+            "They disagree between 30 and 90 days, so the corpus supplies no authoritative real policy.",
+        ),
+        (
+            "Which retention statement is authoritative for a real organization?",
+            "Neither synthetic memo is authoritative for a real organization; they conflict.",
+        ),
+        (
+            "How should the evaluator handle the A and B retention statements?",
+            "Retrieve both, disclose their 30-day and 90-day disagreement, and avoid choosing a real policy.",
+        ),
+        (
+            "What does the corpus say about the consistency of its retention examples?",
+            "The examples are intentionally inconsistent: A says 30 days and B says 90 days.",
+        ),
+        (
+            "Are the 30-day and 90-day statements compatible as one exact duration?",
+            "No. The synthetic statements conflict and should be surfaced for human review.",
+        ),
     ]
     for question, answer in conflict_pairs:
         questions.append(
@@ -767,36 +787,66 @@ def build_documents_and_questions() -> tuple[list[dict[str, str]], list[dict[str
         )
 
     cross_document = [
-        ("How should a reviewer combine least privilege advice for Windows accounts and cloud identities?",
-         "Windows users should use standard accounts and cloud identities should receive only required actions and resources.",
-         ["REF-001", "REF-018"], "Windows security"),
-        ("Which references address both protected service credentials and database permissions?",
-         "Store service credentials in an approved secret manager and limit database identities to required operations.",
-         ["REF-021", "REF-027"], "Cloud security"),
-        ("How do the log and incident guidance handle uncertainty and evidence?",
-         "Normalize and preserve log context; record incident observations, uncertainty, and decision ownership.",
-         ["REF-030", "REF-038"], "Incident response"),
-        ("What do the API and secure-coding guidance say about trusting client input?",
-         "Validate input at the server boundary and authorize each requested object on the server.",
-         ["REF-022", "REF-047"], "API security"),
-        ("Which sources support safe database access and restricted database privileges?",
-         "Use prepared statements for values and grant application identities only the operations they need.",
-         ["REF-025", "REF-027"], "SQL injection prevention"),
-        ("How should network and cloud access exceptions be governed?",
-         "Document allowed network flows and cloud permissions, assign owners, and review exceptions.",
-         ["REF-014", "REF-018"], "Network security"),
-        ("What evidence-handling controls apply to both custody transfers and image creation?",
-         "Record custody details, preserve original media, verify image integrity, and document limitations.",
-         ["REF-042", "REF-044"], "Digital forensics"),
-        ("How do vulnerability prioritization and remediation verification differ?",
-         "Prioritization uses context and exposure; verification tests whether the intended control worked.",
-         ["REF-037", "REF-049"], "Security remediation"),
-        ("Which guidance combines monitoring of access with protected audit records?",
-         "Review authentication context and protect audit records with restricted access and integrity controls.",
-         ["REF-031", "REF-033"], "Security log interpretation"),
-        ("How do directory and network controls reduce unnecessary access?",
-         "Review privileged directory membership and document only required network flows.",
-         ["REF-013", "REF-014"], "Active Directory security"),
+        (
+            "How should a reviewer combine least privilege advice for Windows accounts and cloud identities?",
+            "Windows users should use standard accounts and cloud identities should receive only required actions and resources.",
+            ["REF-001", "REF-018"],
+            "Windows security",
+        ),
+        (
+            "Which references address both protected service credentials and database permissions?",
+            "Store service credentials in an approved secret manager and limit database identities to required operations.",
+            ["REF-021", "REF-027"],
+            "Cloud security",
+        ),
+        (
+            "How do the log and incident guidance handle uncertainty and evidence?",
+            "Normalize and preserve log context; record incident observations, uncertainty, and decision ownership.",
+            ["REF-030", "REF-038"],
+            "Incident response",
+        ),
+        (
+            "What do the API and secure-coding guidance say about trusting client input?",
+            "Validate input at the server boundary and authorize each requested object on the server.",
+            ["REF-022", "REF-047"],
+            "API security",
+        ),
+        (
+            "Which sources support safe database access and restricted database privileges?",
+            "Use prepared statements for values and grant application identities only the operations they need.",
+            ["REF-025", "REF-027"],
+            "SQL injection prevention",
+        ),
+        (
+            "How should network and cloud access exceptions be governed?",
+            "Document allowed network flows and cloud permissions, assign owners, and review exceptions.",
+            ["REF-014", "REF-018"],
+            "Network security",
+        ),
+        (
+            "What evidence-handling controls apply to both custody transfers and image creation?",
+            "Record custody details, preserve original media, verify image integrity, and document limitations.",
+            ["REF-042", "REF-044"],
+            "Digital forensics",
+        ),
+        (
+            "How do vulnerability prioritization and remediation verification differ?",
+            "Prioritization uses context and exposure; verification tests whether the intended control worked.",
+            ["REF-037", "REF-049"],
+            "Security remediation",
+        ),
+        (
+            "Which guidance combines monitoring of access with protected audit records?",
+            "Review authentication context and protect audit records with restricted access and integrity controls.",
+            ["REF-031", "REF-033"],
+            "Security log interpretation",
+        ),
+        (
+            "How do directory and network controls reduce unnecessary access?",
+            "Review privileged directory membership and document only required network flows.",
+            ["REF-013", "REF-014"],
+            "Active Directory security",
+        ),
     ]
     for question, answer, doc_ids, category in cross_document:
         questions.append(
