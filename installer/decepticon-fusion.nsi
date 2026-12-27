@@ -29,7 +29,7 @@ ShowUnInstDetails show
 
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\DecepticonFusion.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS '--workspace "$WorkspaceDir"'
+!define MUI_FINISHPAGE_RUN_PARAMETERS '--workspace $\"$WorkspaceDir$\"'
 !define MUI_FINISHPAGE_RUN_TEXT "Start Decepticon Fusion"
 
 !insertmacro MUI_PAGE_WELCOME
