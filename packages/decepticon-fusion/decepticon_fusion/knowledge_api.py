@@ -547,3 +547,72 @@ def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) ->
             "resource_profile": cp.governor.profile.name.value,
         }
         return result
+
+    @app.post("/api/knowledge/evaluate-retrieval/local/thresholds")
+    def compare_local_keyword_thresholds(req: LocalRetrievalEvaluationRequest) -> dict[str, Any]:
+        questions = [item.model_dump() for item in req.questions]
+        common = {
+            "store": cp.knowledge,
+            "dataset_names": req.dataset_names,
+            "questions": questions,
+            "corpus_metadata": req.corpus_metadata.model_dump(),
+        }
+        enabled = guarded(
+            lambda: evaluate_local_corpus_retrieval(
+                **common,
+                apply_keyword_threshold=True,
+            )
+        )
+        disabled = guarded(
+            lambda: evaluate_local_corpus_retrieval(
+                **common,
+                apply_keyword_threshold=False,
+            )
+        )
+        metric_keys = (
+            "top1_accuracy",
+            "answerable_top1_accuracy",
+            "precision_at_3",
+            "recall_at_3",
+            "mean_reciprocal_rank",
+            "unanswerable_detection_accuracy",
+            "unanswerable_false_positive_rate",
+            "expected_citation_retrieval_recall",
+        )
+
+        def metrics(report: dict[str, Any]) -> dict[str, Any]:
+            return {
+                **{key: report.get(key) for key in metric_keys},
+                "answerable_question_count": report["answerable_question_count"],
+                "unanswerable_question_count": report["unanswerable_question_count"],
+            }
+
+        enabled_metrics = metrics(enabled)
+        disabled_metrics = metrics(disabled)
+        deltas = {
+            key: round(enabled_metrics[key] - disabled_metrics[key], 3)
+            if isinstance(enabled_metrics[key], (int, float))
+            and isinstance(disabled_metrics[key], (int, float))
+            else None
+            for key in metric_keys
+        }
+        return {
+            "status": "measured",
+            "question_count": len(questions),
+            "dataset_names": req.dataset_names,
+            "variants": {
+                "enabled": enabled_metrics,
+                "disabled": disabled_metrics,
+            },
+            "delta_enabled_minus_disabled": deltas,
+            "keyword_relevance_filter": enabled["keyword_relevance_filter"],
+            "data_scope": (
+                "The same operator-selected, reviewed local datasets and labelled questions "
+                "were evaluated twice in memory. No model inference was performed, and the "
+                "manifest and report were not saved."
+            ),
+            "interpretation": (
+                "Retrieval metrics are proxies based on the supplied document labels. "
+                "They do not verify that a generated answer is supported by a passage."
+            ),
+        }

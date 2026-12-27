@@ -41,7 +41,23 @@ if ($MakensisPath) {
     $compiler = $command.Source
 }
 
-$compilerVersion = (Get-Item -LiteralPath $compiler).VersionInfo.FileVersion
+$versionInfo = (Get-Item -LiteralPath $compiler).VersionInfo
+$compilerVersion = @($versionInfo.FileVersion, $versionInfo.ProductVersion) |
+    Where-Object { $_ -match '\d+\.\d+' } |
+    Select-Object -First 1
+if (-not $compilerVersion) {
+    # Some NSIS builds omit PE version resources; the no-argument banner is
+    # supported and avoids relying on the undocumented /VERSION switch.
+    $versionOutput = (& $compiler 2>&1 | Out-String)
+    $versionMatch = [regex]::Match(
+        $versionOutput,
+        'MakeNSIS\s+v(?<version>\d+\.\d+(?:\.\d+)?)',
+        [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    )
+    if ($versionMatch.Success) {
+        $compilerVersion = $versionMatch.Groups['version'].Value
+    }
+}
 if ($compilerVersion -notmatch '^3\.13(?:\.|$)') {
     throw "Expected NSIS 3.13; found '$compilerVersion'."
 }

@@ -250,7 +250,11 @@ if (mode === "setup") {
   await setValue("#kb-dataset", "browser-guides");
   await setValue("#kb-licence", "synthetic fixture");
   await setValue("#kb-provenance-note", "Generated locally for browser verification.");
-  await setFile("#kb-file", "guide.txt", "Use safe defaults and least privilege.");
+  await setFile(
+    "#kb-file",
+    "guide.txt",
+    "Use safe defaults and least privilege. <script>window.__kbSourceXss = true;</script>",
+  );
   await click("#kb-import");
   await waitFor(
     "document.querySelector('#kb-import-result').textContent.includes('\"licence_reviewed\": false')",
@@ -259,6 +263,13 @@ if (mode === "setup") {
   await waitFor(
     "document.querySelector('#kb-datasets').textContent.includes('browser-guides')",
     "imported dataset in the knowledge dashboard",
+  );
+  await setValue("#kb-query", "safe defaults least privilege");
+  await click("#kb-search");
+  await waitFor(
+    "document.querySelector('#kb-results .kb-source pre')?.textContent.includes('Use safe defaults') && " +
+      "document.querySelector('#kb-results script') === null",
+    "visible source passage rendered as text rather than active HTML",
   );
 
   await setValue("#research-report-tool", "holehe");
@@ -322,6 +333,13 @@ if (mode === "setup") {
     "document.querySelector('#kb-analysis').textContent.includes('\"top1_accuracy\": 1') && " +
       "document.querySelector('#kb-analysis').textContent.includes('\"provenance_status\": \"operator-reviewed\"')",
     "scoped local retrieval evaluation report",
+  );
+  await click("#kb-evaluate-local-thresholds");
+  await waitFor(
+    "document.querySelector('#kb-analysis').textContent.includes('Keyword relevance filter tradeoffs') && " +
+      "document.querySelector('#kb-analysis').textContent.includes('Filter on') && " +
+      "document.querySelector('#kb-analysis').textContent.includes('Filter off')",
+    "side-by-side keyword threshold comparison",
   );
 
   await click('.nav-btn[data-page="agents"]');

@@ -161,6 +161,14 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
   button.btn { background: #13283a; border: 1px solid var(--accent); color: var(--accent); padding: 7px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; }
   button.btn.danger { border-color: var(--danger); color: var(--danger); background: #2b1215; }
   pre { background: #0d131b; border: 1px solid var(--border); padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 12px; margin-top: 10px; }
+  .kb-results, .kb-analysis { background: #0d131b; border: 1px solid var(--border); padding: 12px; border-radius: 6px; margin-top: 10px; overflow-wrap: anywhere; }
+  .kb-results h3, .kb-analysis h3 { margin: 4px 0 8px; font-size: 14px; }
+  .kb-source { border: 1px solid var(--border); border-radius: 5px; margin: 8px 0; padding: 8px; }
+  .kb-source summary { cursor: pointer; color: var(--accent); }
+  .kb-source pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .kb-metrics { font-size: 12px; }
+  .kb-delta-positive { color: var(--ok); }
+  .kb-delta-negative { color: var(--danger); }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
   #app-status { min-height: 1.3em; margin-bottom: 10px; color: var(--warn); font-size: 13px; }
   .notice { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 8px 0; }
@@ -403,15 +411,15 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="card">
       <div class="label">Search and ask</div>
       <div class="row"><input id="kb-query" placeholder="Question or keywords" aria-label="Question"><button class="btn" id="kb-search">Search</button><button class="btn" id="kb-ask">Ask local model</button></div>
-      <pre id="kb-results">Results include source citations.</pre>
+      <div id="kb-results" class="kb-results" aria-live="polite">Search and ask results will include source passages.</div>
     </div>
     <div class="card">
       <div class="label">Security log analysis (not stored)</div>
       <div class="row"><input type="file" id="kb-log" accept=".log,.txt,.json,.jsonl,.csv"><button class="btn" id="kb-analyze">Analyze log</button><button class="btn" id="kb-guidance">Secure coding and remediation</button><button class="btn" id="kb-evaluate">Evaluate rules</button><button class="btn" id="kb-evaluate-model">Evaluate local model</button><button class="btn" id="kb-evaluate-retrieval">Evaluate synthetic keyword retrieval</button><button class="btn" id="kb-evaluate-semantic">Evaluate synthetic semantic retrieval</button></div>
       <p class="notice">Synthetic retrieval checks use fixed fixtures only. Local model buttons make explicit loopback inference requests; they do not use imported documents or change model weights.</p>
-      <div class="row"><input type="file" id="kb-retrieval-manifest" accept=".json"><button class="btn" id="kb-evaluate-local-retrieval">Evaluate reviewed local corpus</button><button class="btn" id="kb-evaluate-local-semantic">Evaluate local corpus with embeddings</button></div>
-      <p class="notice">Choose a local JSON question manifest. Evaluation searches only the listed datasets that have operator-reviewed licence and provenance metadata. The manifest is sent to this local Fusion service for the request and is not saved or downloaded.</p>
-      <pre id="kb-analysis">Heuristic results to verify.</pre>
+      <div class="row"><input type="file" id="kb-retrieval-manifest" accept=".json"><button class="btn" id="kb-evaluate-local-retrieval">Evaluate reviewed local corpus</button><button class="btn" id="kb-evaluate-local-semantic">Evaluate local corpus with embeddings</button><button class="btn" id="kb-evaluate-local-thresholds">Compare keyword filter</button></div>
+      <p class="notice">Choose a local JSON question manifest. Evaluation searches only the listed datasets that have operator-reviewed licence and provenance metadata. The manifest is sent to this local Fusion service for the request and is not saved or downloaded. Keyword-filter comparison uses the same labelled questions with the filter on and off; it makes no model calls.</p>
+      <div id="kb-analysis" class="kb-analysis" aria-live="polite">Heuristic results to verify.</div>
     </div>
     <div class="card">
       <div class="label">Offline Python source review</div>
@@ -1345,13 +1353,14 @@ async function refreshKnowledge() {
     kbPoll = setTimeout(() => refreshKnowledge().catch(showError), 1500);
   }
 }
-async function kbRun(target, action) {
+async function kbRun(target, action, render) {
   const output = document.getElementById(target);
   output.textContent = 'Working...';
   let result;
   try {
     result = await action();
-    output.textContent = JSON.stringify(result, null, 2);
+    if (render) render(output, result);
+    else output.textContent = JSON.stringify(result, null, 2);
   } catch (error) {
     output.textContent = 'Request failed.';
     showError(error);
@@ -1359,6 +1368,149 @@ async function kbRun(target, action) {
   }
   try { await refreshKnowledge(); } catch (error) { showError(error); }
   return result;
+}
+function renderKnowledgeResult(container, result) {
+  container.replaceChildren();
+  const sources = Array.isArray(result.sources) ? result.sources :
+    Array.isArray(result.hits) ? result.hits : [];
+  const isAnswer = Object.prototype.hasOwnProperty.call(result, 'answer');
+  const heading = document.createElement('h3');
+  heading.textContent = isAnswer ? 'Answer and source passages' : 'Search results and source passages';
+  container.appendChild(heading);
+
+  if (isAnswer) {
+    const answer = document.createElement('pre');
+    answer.className = 'kb-answer';
+    answer.textContent = result.answer || result.note || 'No answer was generated.';
+    container.appendChild(answer);
+  }
+
+  const statusParts = [];
+  if (result.citation_status) statusParts.push(`Citation status: ${result.citation_status}.`);
+  if (result.mode || result.search_mode) statusParts.push(`Search mode: ${result.mode || result.search_mode}.`);
+  if (result.note) statusParts.push(result.note);
+  if (statusParts.length) {
+    const status = document.createElement('p');
+    status.className = 'notice';
+    status.textContent = statusParts.join(' ');
+    container.appendChild(status);
+  }
+
+  const sourceHeading = document.createElement('h3');
+  sourceHeading.textContent = `Source passages (${sources.length})`;
+  container.appendChild(sourceHeading);
+  if (!sources.length) {
+    const empty = document.createElement('p');
+    empty.className = 'notice';
+    empty.textContent = 'No matching source passages were returned.';
+    container.appendChild(empty);
+    return;
+  }
+
+  sources.forEach((source, index) => {
+    const details = document.createElement('details');
+    details.className = 'kb-source';
+    details.open = index === 0;
+    const summary = document.createElement('summary');
+    const citation = source.citation ?? source.citation_number ?? index + 1;
+    const lineRange = source.line_start != null
+      ? ` · lines ${source.line_start}–${source.line_end ?? source.line_start}`
+      : '';
+    summary.textContent = `[${citation}] ${source.dataset || 'Unknown dataset'} / ${source.document || 'Unknown document'}${lineRange}`;
+    details.appendChild(summary);
+
+    const passage = document.createElement('pre');
+    passage.textContent = typeof source.text === 'string' && source.text
+      ? source.text : 'No passage text was returned for this source.';
+    details.appendChild(passage);
+
+    const metadata = [
+      ['Licence', source.licence],
+      ['Source', source.source_url],
+      ['Provenance', source.provenance_note],
+    ].filter(([, value]) => value);
+    if (metadata.length) {
+      const note = document.createElement('p');
+      note.className = 'notice';
+      note.textContent = metadata.map(([label, value]) => `${label}: ${value}`).join(' · ');
+      details.appendChild(note);
+    }
+    container.appendChild(details);
+  });
+
+  if (isAnswer) {
+    const caution = document.createElement('p');
+    caution.className = 'notice';
+    caution.textContent = 'Citation references do not prove that a passage supports a claim. Review each passage before relying on the answer.';
+    container.appendChild(caution);
+  }
+}
+function renderThresholdComparison(container, report) {
+  container.replaceChildren();
+  const heading = document.createElement('h3');
+  heading.textContent = 'Keyword relevance filter tradeoffs';
+  container.appendChild(heading);
+
+  const note = document.createElement('p');
+  note.className = 'notice';
+  note.textContent = `${report.question_count} labelled questions across ${report.dataset_names.join(', ')}. Values are filter-on minus filter-off for the same corpus and questions; a lower false-positive rate is better. This is a retrieval proxy, not human-judged answer support.`;
+  container.appendChild(note);
+
+  const table = document.createElement('table');
+  table.className = 'kb-metrics';
+  const head = document.createElement('thead');
+  const headerRow = document.createElement('tr');
+  ['Metric', 'Filter on', 'Filter off', 'Difference'].forEach(label => {
+    const cell = document.createElement('th');
+    cell.textContent = label;
+    headerRow.appendChild(cell);
+  });
+  head.appendChild(headerRow);
+  table.appendChild(head);
+
+  const body = document.createElement('tbody');
+  const metrics = [
+    ['top1_accuracy', 'Top-1 accuracy'],
+    ['precision_at_3', 'Precision at 3'],
+    ['recall_at_3', 'Recall at 3'],
+    ['mean_reciprocal_rank', 'Mean reciprocal rank'],
+    ['expected_citation_retrieval_recall', 'Expected source recall'],
+    ['unanswerable_false_positive_rate', 'Unanswerable false-positive rate'],
+  ];
+  const enabled = report.variants.enabled;
+  const disabled = report.variants.disabled;
+  metrics.forEach(([key, label]) => {
+    const row = document.createElement('tr');
+    const name = document.createElement('th');
+    name.textContent = label;
+    row.appendChild(name);
+    [enabled[key], disabled[key]].forEach(value => {
+      const cell = document.createElement('td');
+      cell.textContent = typeof value === 'number' ? `${(value * 100).toFixed(1)}%` : 'Not measured';
+      row.appendChild(cell);
+    });
+    const delta = report.delta_enabled_minus_disabled[key];
+    const difference = document.createElement('td');
+    if (typeof delta === 'number') {
+      difference.textContent = `${delta > 0 ? '+' : ''}${(delta * 100).toFixed(1)} pp`;
+      if (delta !== 0) {
+        const falsePositiveMetric = key === 'unanswerable_false_positive_rate';
+        difference.className = (falsePositiveMetric ? delta < 0 : delta > 0)
+          ? 'kb-delta-positive' : 'kb-delta-negative';
+      }
+    } else {
+      difference.textContent = 'Not measured';
+    }
+    row.appendChild(difference);
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  container.appendChild(table);
+
+  const description = document.createElement('p');
+  description.className = 'notice';
+  description.textContent = report.keyword_relevance_filter.description;
+  container.appendChild(description);
 }
 function kbPost(path, body) {
   return api(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -1378,6 +1530,23 @@ async function kbEvaluateLocalRetrieval(useLocalEmbeddings) {
   return kbRun('kb-analysis', () => kbPost(
     `/api/knowledge/evaluate-retrieval/local${suffix}`, manifest,
   ));
+}
+async function kbEvaluateLocalThresholds() {
+  const file = document.getElementById('kb-retrieval-manifest').files[0];
+  if (!file) { showStatus('Choose a local retrieval question manifest first.'); return; }
+  if (file.size > 256 * 1024) { showStatus('Question manifest exceeds the 256 KiB limit.'); return; }
+  let manifest;
+  try {
+    manifest = JSON.parse(await file.text());
+  } catch (error) {
+    showStatus('Question manifest must contain valid JSON.');
+    return;
+  }
+  return kbRun(
+    'kb-analysis',
+    () => kbPost('/api/knowledge/evaluate-retrieval/local/thresholds', manifest),
+    renderThresholdComparison,
+  );
 }
 function kbImport() {
   const file = document.getElementById('kb-file').files[0];
@@ -1481,7 +1650,7 @@ async function kbImportResearchReport() {
 }
 function kbQuery(path) {
   const query = document.getElementById('kb-query').value.trim();
-  if (query) kbRun('kb-results', () => kbPost(path, {query}));
+  if (query) kbRun('kb-results', () => kbPost(path, {query}), renderKnowledgeResult);
 }
 function kbAnalyze() {
   const file = document.getElementById('kb-log').files[0];
@@ -1702,6 +1871,7 @@ document.getElementById('kb-evaluate-retrieval').addEventListener('click', () =>
 document.getElementById('kb-evaluate-semantic').addEventListener('click', () => kbRun('kb-analysis', () => api('/api/knowledge/evaluate-retrieval?use_local_embeddings=true', {method: 'POST'})));
 document.getElementById('kb-evaluate-local-retrieval').addEventListener('click', () => kbEvaluateLocalRetrieval(false));
 document.getElementById('kb-evaluate-local-semantic').addEventListener('click', () => kbEvaluateLocalRetrieval(true));
+document.getElementById('kb-evaluate-local-thresholds').addEventListener('click', kbEvaluateLocalThresholds);
 document.querySelector('[data-page="knowledge"]').addEventListener('click', () => refreshKnowledge().catch(showError));
 document.getElementById('search-memory').addEventListener('click', searchMemory);
 document.getElementById('prune-memory').addEventListener('click', pruneMemory);

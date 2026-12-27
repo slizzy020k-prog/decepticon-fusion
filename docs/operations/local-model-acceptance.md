@@ -200,6 +200,14 @@ ranking order is preserved. The threshold applies to keyword candidates only;
 semantic matches are not suppressed by it. There are no question-ID or test-type
 exceptions.
 
+In **Knowledge Base**, use **Compare keyword filter** with the same local
+question manifest to compare the filter on and off against the selected,
+operator-reviewed datasets. The dashboard reports side-by-side retrieval
+metrics and filter-on minus filter-off differences. This comparison uses no
+local model and does not save the manifest or report. Search and **Ask local
+model** results also show the retrieved source passages beside the answer; review
+the passages because citation references alone do not establish claim support.
+
 Measured locally with the versioned fixture:
 
 | Cases | Top-1 before → after | Precision@3 before → after | Recall@3 before → after | MRR before → after | Unanswerable false-positive rate before → after |

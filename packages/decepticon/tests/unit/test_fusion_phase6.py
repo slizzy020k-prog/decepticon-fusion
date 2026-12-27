@@ -328,32 +328,30 @@ def test_local_corpus_retrieval_scores_only_reviewed_selected_sources(tmp_path: 
         )
         client = TestClient(create_dashboard_app(cp), base_url="http://127.0.0.1")
 
-        response = client.post(
-            "/api/knowledge/evaluate-retrieval/local",
-            json={
-                "dataset_names": ["operator-reviewed-guides"],
-                "questions": [
-                    {
-                        "question": "How can operators reduce credential stuffing?",
-                        "relevant_documents": [
-                            {
-                                "dataset": "operator-reviewed-guides",
-                                "document": "account-protection.md",
-                            }
-                        ],
-                    },
-                    {
-                        "question": "What is the safe pattern for SQL queries?",
-                        "relevant_documents": [
-                            {
-                                "dataset": "operator-reviewed-guides",
-                                "document": "query-safety.md",
-                            }
-                        ],
-                    },
-                ],
-            },
-        )
+        manifest = {
+            "dataset_names": ["operator-reviewed-guides"],
+            "questions": [
+                {
+                    "question": "How can operators reduce credential stuffing?",
+                    "relevant_documents": [
+                        {
+                            "dataset": "operator-reviewed-guides",
+                            "document": "account-protection.md",
+                        }
+                    ],
+                },
+                {
+                    "question": "What is the safe pattern for SQL queries?",
+                    "relevant_documents": [
+                        {
+                            "dataset": "operator-reviewed-guides",
+                            "document": "query-safety.md",
+                        }
+                    ],
+                },
+            ],
+        }
+        response = client.post("/api/knowledge/evaluate-retrieval/local", json=manifest)
 
         assert response.status_code == 200
         report = response.json()
@@ -374,6 +372,21 @@ def test_local_corpus_retrieval_scores_only_reviewed_selected_sources(tmp_path: 
             for hit in result["retrieved_documents"]
         )
         assert all("text" not in item for item in report["results"])
+
+        comparison_response = client.post(
+            "/api/knowledge/evaluate-retrieval/local/thresholds",
+            json=manifest,
+        )
+        assert comparison_response.status_code == 200
+        comparison = comparison_response.json()
+        assert comparison["status"] == "measured"
+        assert comparison["question_count"] == 2
+        assert comparison["dataset_names"] == ["operator-reviewed-guides"]
+        assert comparison["variants"]["enabled"]["top1_accuracy"] == report["top1_accuracy"]
+        assert comparison["variants"]["disabled"]["top1_accuracy"] == report["top1_accuracy"]
+        assert comparison["delta_enabled_minus_disabled"]["top1_accuracy"] == 0
+        assert comparison["keyword_relevance_filter"]["enabled"] is True
+        assert "No model inference was performed" in comparison["data_scope"]
 
         unreviewed = client.post(
             "/api/knowledge/evaluate-retrieval/local",
