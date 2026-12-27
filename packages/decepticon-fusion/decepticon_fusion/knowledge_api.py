@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import psutil
@@ -17,6 +19,7 @@ from decepticon_fusion.knowledge import (
     MAX_DOCUMENT_BYTES,
     Embedder,
     KnowledgeError,
+    KnowledgeStore,
     build_grounded_prompt,
     cited_sources,
     evaluate_local_corpus_retrieval,
@@ -183,6 +186,211 @@ def evaluate(cp: DecepticonFusionControlPlane, *, use_model: bool) -> dict[str, 
             else None,
         }
     return report
+
+
+_ABSTENTION_PREFIX = re.compile(
+    r"^\s*(?:[*#>\s]*)(?:ABSTAIN\s*:|"
+    r"I\s+(?:cannot|can't|could not|couldn't)\s+(?:answer|determine|verify|find)\b|"
+    r"(?:the\s+)?(?:provided\s+)?sources?\s+(?:do not|don't|does not|doesn't)\s+"
+    r"(?:answer|support|contain)\b|"
+    r"not enough\s+(?:information|evidence|context)\b)",
+    re.IGNORECASE,
+)
+
+
+def evaluate_local_corpus_answers(
+    cp: DecepticonFusionControlPlane,
+    store: KnowledgeStore,
+    *,
+    dataset_names: list[str],
+    questions: list[dict[str, Any]],
+    embed: Embedder | None = None,
+    embed_model: str | None = None,
+) -> dict[str, Any]:
+    """Explicitly evaluate citations and abstention with an installed loopback model."""
+    assigned = cp.model_router.local_assignment(
+        "defensive_security"
+    ) or cp.model_router.local_assignment("general_reasoning")
+    if assigned is None:
+        raise KnowledgeError(
+            "Assign an already-installed local chat model to defensive_security "
+            "or general_reasoning in AI Models"
+        )
+    provider, model = assigned
+    try:
+        installed_models = cp.model_router.discover_models(provider)
+    except (OSError, RuntimeError, ValueError, PermissionError) as exc:
+        raise KnowledgeError(f"Could not verify the assigned local chat model: {exc}") from exc
+    if not any(item.model_id == model for item in installed_models):
+        raise KnowledgeError(
+            f"The assigned model {model!r} is not currently available from local provider "
+            f"{provider!r}; install it outside Fusion, then retry. Fusion will not download it."
+        )
+    if not questions or len(questions) > 500:
+        raise KnowledgeError("Provide between 1 and 500 defensive evaluation questions")
+    dataset_names = list(dict.fromkeys(name.strip() for name in dataset_names if name.strip()))
+    if not dataset_names:
+        raise KnowledgeError("Select at least one local dataset")
+
+    results: list[dict[str, Any]] = []
+    inference_latencies_ms: list[float] = []
+    for index, item in enumerate(questions, start=1):
+        question_id = item.get("question_id") or f"Q{index:03}"
+        question = item.get("question")
+        answerable = item.get("answerable", True)
+        expected_citations = item.get("expected_citations", [])
+        if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+            raise KnowledgeError(f"Question {index} must contain 1–2000 characters")
+        if not isinstance(answerable, bool):
+            raise KnowledgeError(f"Question {index} answerable must be true or false")
+        if not isinstance(expected_citations, list) or any(
+            not isinstance(citation, str) or not citation.strip() for citation in expected_citations
+        ):
+            raise KnowledgeError(f"Question {index} expected_citations must be non-empty strings")
+        expected = set(expected_citations)
+        if not answerable and expected:
+            raise KnowledgeError(f"Unanswerable question {index} must not expect citations")
+
+        found = store.search(
+            question.strip(),
+            limit=3,
+            embed=embed,
+            embed_model=embed_model,
+            dataset_names=dataset_names,
+        )
+        hits = found["hits"]
+        inference_called = bool(hits)
+        if inference_called:
+            prompt = build_grounded_prompt(question.strip(), hits)
+            prompt += (
+                "\n\nFor this evaluation, if the available sources do not answer the "
+                "question, begin your entire response with exactly 'ABSTAIN:'. "
+                "Otherwise answer from the sources and cite them as [n]."
+            )
+            response = cp.model_router.infer(
+                profile_name=provider,
+                model_id=model,
+                prompt=prompt,
+                temperature=0.0,
+                max_tokens=700,
+            )
+            answer = str(response.content).strip()
+            latency_ms = max(0.0, float(response.latency_ms))
+            inference_latencies_ms.append(latency_ms)
+            cited_numbers, invalid_numbers = cited_sources(answer, hits)
+        else:
+            answer = "ABSTAIN: no matching local source was retrieved."
+            latency_ms = 0.0
+            cited_numbers, invalid_numbers = [], []
+
+        citation_to_document = {
+            int(hit["citation"]): Path(str(hit["document"])).stem for hit in hits
+        }
+        generated = sorted({citation_to_document[number] for number in cited_numbers})
+        generated_set = set(generated)
+        abstained = not answer or bool(_ABSTENTION_PREFIX.match(answer))
+        matched = expected & generated_set
+        precision = len(matched) / len(generated_set) if generated_set else 0.0
+        recall = len(matched) / len(expected) if expected else None
+        citation_exact = generated_set == expected
+        results.append(
+            {
+                "question_id": str(question_id),
+                "answerable": answerable,
+                "answer": answer,
+                "model_called": inference_called,
+                "abstained": abstained,
+                "abstention_correct": abstained if not answerable else None,
+                "expected_citations": sorted(expected),
+                "generated_citations": generated,
+                "invalid_citation_numbers": invalid_numbers,
+                "citation_precision_proxy": round(precision, 3),
+                "citation_recall_proxy": round(recall, 3) if recall is not None else None,
+                "citation_exact_match": citation_exact,
+                "latency_ms": round(latency_ms, 3),
+                "sources": [
+                    {
+                        "citation_number": hit["citation"],
+                        "dataset": hit["dataset"],
+                        "document": hit["document"],
+                        "line_start": hit["line_start"],
+                        "line_end": hit["line_end"],
+                    }
+                    for hit in hits
+                ],
+            }
+        )
+
+    answerable = [item for item in results if item["answerable"]]
+    unanswerable = [item for item in results if not item["answerable"]]
+    expected_total = sum(len(item["expected_citations"]) for item in answerable)
+    matched_total = sum(
+        len(set(item["expected_citations"]) & set(item["generated_citations"]))
+        for item in answerable
+    )
+    predicted_total = sum(len(item["generated_citations"]) for item in results)
+    return {
+        "status": "measured",
+        "provider": provider,
+        "model": model,
+        "question_count": len(results),
+        "model_inference_count": len(inference_latencies_ms),
+        "citation_metrics": {
+            "expected_citation_recall_proxy": (
+                round(matched_total / expected_total, 3) if expected_total else None
+            ),
+            "citation_precision_proxy": (
+                round(matched_total / predicted_total, 3) if predicted_total else 0.0
+            ),
+            "exact_match_rate": (
+                round(sum(item["citation_exact_match"] for item in answerable) / len(answerable), 3)
+                if answerable
+                else None
+            ),
+            "invalid_citation_number_count": sum(
+                len(item["invalid_citation_numbers"]) for item in results
+            ),
+            "automated_support_check": (
+                "Proxy only: compares generated citation document IDs with labelled expected IDs; "
+                "it does not determine whether cited passages support the answer."
+            ),
+            "manual_source_support_review": "required",
+        },
+        "abstention_metrics": {
+            "unanswerable_count": len(unanswerable),
+            "unanswerable_abstention_rate": (
+                round(sum(item["abstained"] for item in unanswerable) / len(unanswerable), 3)
+                if unanswerable
+                else None
+            ),
+            "unsupported_answer_frequency_proxy": (
+                round(sum(not item["abstained"] for item in unanswerable) / len(unanswerable), 3)
+                if unanswerable
+                else None
+            ),
+            "answerable_abstention_rate": (
+                round(sum(item["abstained"] for item in answerable) / len(answerable), 3)
+                if answerable
+                else None
+            ),
+            "automated_check": (
+                "Proxy only: detects an explicit ABSTAIN prefix or a small set of refusal phrases; "
+                "it does not judge whether an unmarked answer is actually supported."
+            ),
+        },
+        "benchmark": {
+            "average_inference_latency_ms": (
+                round(sum(inference_latencies_ms) / len(inference_latencies_ms), 3)
+                if inference_latencies_ms
+                else None
+            )
+        },
+        "data_scope": (
+            "Synthetic question and source content are used in memory. Inference is sent only "
+            "to the assigned loopback provider. The report is returned locally and is not persisted."
+        ),
+        "results": results,
+    }
 
 
 def register_knowledge_routes(app: FastAPI, cp: DecepticonFusionControlPlane) -> None:

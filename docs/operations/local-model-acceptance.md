@@ -190,6 +190,40 @@ The report includes hardware and process snapshots. Semantic evaluation labels
 the embedding model and status; keyword evaluation reports
 `not_configured`. These bounded evaluations are synchronous.
 
+### Explicit local answer, citation, and abstention evaluation
+
+To measure generated answers, start the local provider and assign an already
+installed model to `defensive_security` (or `general_reasoning`) in the Fusion
+workspace used by the command. Then explicitly enable model answers:
+
+```powershell
+python scripts\evaluate_defensive_retrieval.py --mode keyword --model-answers `
+  --workspace "$env:LOCALAPPDATA\DecepticonFusion"
+```
+
+Use `--mode semantic` only when an already-installed local embeddings model is
+also assigned. The script rejects `--mode both` with model answers to avoid
+duplicating up to 150 chat requests. Before generating any answers, it asks the
+loopback provider for its model list and requires the selected chat model to be
+present. It never downloads models. With no model flag, no chat inference runs.
+All questions and source text come from the versioned synthetic fixture, are
+used in memory, and are sent only to the assigned loopback provider. The report
+is printed locally; redirect it only to a private local file and do not commit
+the output.
+
+The answer report maps generated citation numbers back to document IDs, then
+compares those IDs with the manifest's expected citations. Citation precision,
+recall, and exact-match values are automated **proxies**: they test reference
+selection, not whether a passage supports each claim. Review the generated
+answers alongside the listed source documents manually before relying on any
+source-support conclusion. The abstention marker detector is also a heuristic
+proxy; it recognizes an explicit `ABSTAIN:` prefix and a small set of refusal
+phrases. It does not prove that an answer without that marker is supported.
+Retrieval-only runs keep citation accuracy and unsupported-answer frequency as
+`not_measured`; only an explicit model-answer run emits the separate measured
+proxy section. Neither run trains a model, changes weights, or persists its
+report or temporary evaluation database.
+
 ## Record results
 
 For every real provider run, record:

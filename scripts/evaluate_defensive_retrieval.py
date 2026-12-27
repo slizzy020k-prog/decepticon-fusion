@@ -19,14 +19,12 @@ from decepticon_fusion.knowledge import (
     KnowledgeStore,
     evaluate_local_corpus_retrieval,
 )
-from decepticon_fusion.knowledge_api import local_embedder
+from decepticon_fusion.knowledge_api import evaluate_local_corpus_answers, local_embedder
 from decepticon_fusion.orchestrator import DecepticonFusionControlPlane
 from decepticon_fusion.paths import default_workspace_path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE_ROOT = (
-    ROOT / "packages" / "decepticon" / "tests" / "fixtures" / "defensive_retrieval_v1"
-)
+FIXTURE_ROOT = ROOT / "packages" / "decepticon" / "tests" / "fixtures" / "defensive_retrieval_v1"
 
 
 def load_corpus() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -41,7 +39,9 @@ def load_corpus() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, 
             }
         )
     if len(documents) != 50 or len(manifest["questions"]) != 150:
-        raise KnowledgeError("The versioned evaluation corpus must contain 50 documents and 150 questions")
+        raise KnowledgeError(
+            "The versioned evaluation corpus must contain 50 documents and 150 questions"
+        )
     return metadata, documents, manifest["questions"]
 
 
@@ -76,7 +76,17 @@ def main() -> int:
         default=default_workspace_path(),
         help="Private Fusion workspace used only to read a configured local embeddings role.",
     )
+    parser.add_argument(
+        "--model-answers",
+        action="store_true",
+        help=(
+            "Explicitly generate answers with an already-installed local chat model and "
+            "measure citation-ID and abstention proxies."
+        ),
+    )
     args = parser.parse_args()
+    if args.model_answers and args.mode == "both":
+        parser.error("--model-answers requires --mode keyword or --mode semantic")
 
     metadata, documents, questions = load_corpus()
     dataset_name = "decepticon-synthetic-defensive-v1"
@@ -97,8 +107,10 @@ def main() -> int:
 
         selected: tuple[Any, str] | None = None
         embedding_index_ms: float | None = None
-        if args.mode in {"semantic", "both"}:
+        if args.mode in {"semantic", "both"} or args.model_answers:
             control_plane = DecepticonFusionControlPlane(args.workspace)
+        if args.mode in {"semantic", "both"}:
+            assert control_plane is not None
             selected = local_embedder(control_plane)
             if selected is None:
                 raise KnowledgeError(
@@ -136,6 +148,31 @@ def main() -> int:
                 embed_model=model,
                 embedding_index_ms=embedding_index_ms,
             )
+        if args.model_answers:
+            if control_plane is None:
+                raise KnowledgeError(
+                    "Local model evaluation requires an initialized Fusion workspace"
+                )
+            embed, embed_model = selected if selected else (None, None)
+            answer_report = evaluate_local_corpus_answers(
+                control_plane,
+                store,
+                dataset_names=[dataset_name],
+                questions=questions,
+                embed=embed,
+                embed_model=embed_model,
+            )
+            reports[args.mode]["model_answers"] = answer_report
+            reports[args.mode]["citation_accuracy"] = {
+                "status": "measured_proxy",
+                "report_key": "model_answers.citation_metrics",
+                "manual_source_support_review": "required",
+            }
+            reports[args.mode]["unsupported_answer_frequency"] = {
+                "status": "measured_proxy",
+                "report_key": "model_answers.abstention_metrics",
+                "automated_abstention_check": "heuristic proxy",
+            }
         for report in reports.values():
             report["benchmark"]["system"] = system_snapshot()
         print(json.dumps({"evaluations": reports}, ensure_ascii=False, indent=2))

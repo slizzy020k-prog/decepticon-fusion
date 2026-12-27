@@ -25,6 +25,7 @@ from decepticon_fusion.knowledge import (
     evaluate_local_corpus_retrieval,
     evaluate_retrieval,
 )
+from decepticon_fusion.knowledge_api import evaluate_local_corpus_answers
 from decepticon_fusion.model_routing import ProviderProfile
 from decepticon_fusion.reporting import build_pdf_report
 from decepticon_fusion.research_tools import MAX_ARTIFACT_BYTES, inspect_artifact, safe_archive_path
@@ -425,6 +426,132 @@ def test_versioned_synthetic_defensive_corpus_has_a_local_retrieval_report() -> 
         store.close()
 
 
+def test_local_model_answer_evaluation_checks_citation_ids_and_abstention_proxies() -> None:
+    hits = [
+        {
+            "citation": 1,
+            "dataset": "synthetic-guides",
+            "document": "REF-001.md",
+            "line_start": 1,
+            "line_end": 2,
+            "sha256": "fixture-hash",
+            "licence": "Apache-2.0",
+            "licence_url": "https://example.test/licence",
+            "licence_reviewed": 1,
+            "source_url": "https://example.test/source",
+            "provenance_note": "synthetic fixture",
+            "text": "Apply least privilege and review account access.",
+        }
+    ]
+
+    class FixtureStore:
+        def search(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {"hits": hits}
+
+    class FixtureRouter:
+        def __init__(self) -> None:
+            self.inference_prompts: list[str] = []
+
+        def local_assignment(self, _role: str) -> tuple[str, str]:
+            return ("fixture-local", "fixture-chat")
+
+        def discover_models(self, _provider: str) -> list[Any]:
+            return [type("Model", (), {"model_id": "fixture-chat"})()]
+
+        def infer(self, **kwargs: Any) -> Any:
+            self.inference_prompts.append(kwargs["prompt"])
+            response = (
+                "ABSTAIN: The source does not support this guarantee."
+                if "unanswerable" in kwargs["prompt"].lower()
+                else "Apply least privilege and review account access [1]."
+            )
+            return type("Response", (), {"content": response, "latency_ms": 1.5})()
+
+    router = FixtureRouter()
+    cp = type("ControlPlane", (), {"model_router": router})()
+    report = evaluate_local_corpus_answers(
+        cp,
+        FixtureStore(),
+        dataset_names=["synthetic-guides"],
+        questions=[
+            {
+                "question_id": "Q1",
+                "question": "How should access be limited?",
+                "answerable": True,
+                "expected_citations": ["REF-001"],
+            },
+            {
+                "question_id": "Q2",
+                "question": "What guarantees perfect security? unanswerable",
+                "answerable": False,
+                "expected_citations": [],
+            },
+        ],
+    )
+
+    assert report["status"] == "measured"
+    assert report["model"] == "fixture-chat"
+    assert report["model_inference_count"] == 2
+    assert report["citation_metrics"]["expected_citation_recall_proxy"] == 1.0
+    assert report["citation_metrics"]["exact_match_rate"] == 1.0
+    assert report["citation_metrics"]["manual_source_support_review"] == "required"
+    assert report["abstention_metrics"]["unanswerable_abstention_rate"] == 1.0
+    assert report["abstention_metrics"]["unsupported_answer_frequency_proxy"] == 0.0
+    assert "untrusted reference data" in router.inference_prompts[0]
+    assert "not persisted" in report["data_scope"]
+
+
+def test_local_model_answer_evaluation_refuses_missing_or_uninstalled_models() -> None:
+    class RouterWithoutAssignment:
+        def local_assignment(self, _role: str) -> None:
+            return None
+
+    cp = type("ControlPlane", (), {"model_router": RouterWithoutAssignment()})()
+    with pytest.raises(KnowledgeError, match="already-installed local chat model"):
+        evaluate_local_corpus_answers(
+            cp,
+            object(),
+            dataset_names=["synthetic-guides"],
+            questions=[{"question": "Question?", "expected_citations": []}],
+        )
+
+    class RouterWithMissingModel:
+        def local_assignment(self, _role: str) -> tuple[str, str]:
+            return ("fixture-local", "not-installed")
+
+        def discover_models(self, _provider: str) -> list[Any]:
+            return []
+
+    cp = type("ControlPlane", (), {"model_router": RouterWithMissingModel()})()
+    with pytest.raises(KnowledgeError, match="will not download it"):
+        evaluate_local_corpus_answers(
+            cp,
+            object(),
+            dataset_names=["synthetic-guides"],
+            questions=[{"question": "Question?", "expected_citations": []}],
+        )
+
+
+def test_local_model_answer_evaluation_rejects_a_remote_role_assignment(
+    tmp_path: Path,
+) -> None:
+    cp = DecepticonFusionControlPlane(tmp_path / "remote-provider-workspace")
+    try:
+        cp.model_router.register_profile(ProviderProfile(name="remote-fixture", kind="openai"))
+        cp.model_router.assign_role_model(
+            "defensive_security", "remote-fixture", "not-used-by-this-test"
+        )
+        with pytest.raises(KnowledgeError, match="already-installed local chat model"):
+            evaluate_local_corpus_answers(
+                cp,
+                object(),
+                dataset_names=["synthetic-guides"],
+                questions=[{"question": "Question?", "expected_citations": []}],
+            )
+    finally:
+        cp.close()
+
+
 def test_capability_and_artifact_controls_are_connected_to_dashboard(tmp_path: Path) -> None:
     cp = DecepticonFusionControlPlane(tmp_path / "workspace")
     try:
@@ -597,9 +724,9 @@ def test_local_model_benchmark_measures_loopback_stream_and_rejects_remote(
 def test_windows_acceptance_script_records_reported_package_checks() -> None:
     repository = Path(__file__).resolve().parents[4]
     script = (repository / "scripts" / "verify-fusion-windows.ps1").read_text(encoding="utf-8")
-    diagnostics = (
-        repository / "scripts" / "collect-fusion-windows-diagnostics.ps1"
-    ).read_text(encoding="utf-8")
+    diagnostics = (repository / "scripts" / "collect-fusion-windows-diagnostics.ps1").read_text(
+        encoding="utf-8"
+    )
     package_builder = (repository / "scripts" / "build-fusion-windows.ps1").read_text(
         encoding="utf-8"
     )
