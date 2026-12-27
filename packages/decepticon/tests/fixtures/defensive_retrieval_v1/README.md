@@ -2,11 +2,12 @@
 
 ## Scope and provenance
 
-This fixture contains 50 short, original synthetic documents and 150 authored
-evaluation questions. It covers Windows and Linux security, Active Directory,
-network and cloud controls, secure coding, SQL injection prevention, security
-log interpretation, vulnerability classification, incident response, digital
-forensics, API security, and remediation.
+This fixture contains 50 short, original synthetic documents, 150 development
+questions, and 36 separately authored held-out questions. It covers Windows and
+Linux security, Active Directory, network and cloud controls, secure coding,
+SQL injection prevention, security log interpretation, vulnerability
+classification, incident response, digital forensics, API security, and
+remediation.
 
 The documents are fictional training guidance, not operational policy or a
 collection of real-world references. The fixture includes deliberately
@@ -25,8 +26,11 @@ local generator at `scripts/generate_defensive_retrieval_corpus.py`.
 - `documents/REF-001.md` through `documents/REF-050.md`: independent synthetic
   reference documents.
 - `evaluation.json`: dataset name, corpus scope/licence/provenance metadata,
-  exact question text, answerability, expected answer, relevant documents,
-  expected citation IDs, difficulty, category, and test type.
+- `evaluation.json`: development question text, answerability, expected answer,
+  relevant documents, expected citation IDs, difficulty, category, and test
+  type, alongside corpus metadata.
+- `evaluation_holdout.json`: separately authored questions scored only after the
+  keyword threshold was fixed. Do not use this split to tune thresholds.
 - `LICENSE.txt`: fixture-specific licensing statement.
 
 Regenerate the documents and manifest from the repository root with:

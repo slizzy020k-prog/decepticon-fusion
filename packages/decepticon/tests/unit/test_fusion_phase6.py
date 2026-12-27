@@ -29,6 +29,7 @@ from decepticon_fusion.knowledge_api import evaluate_local_corpus_answers
 from decepticon_fusion.model_routing import ProviderProfile
 from decepticon_fusion.reporting import build_pdf_report
 from decepticon_fusion.research_tools import MAX_ARTIFACT_BYTES, inspect_artifact, safe_archive_path
+from scripts.evaluate_defensive_retrieval import load_corpus
 
 
 def _synthetic_pe() -> bytes:
@@ -477,6 +478,73 @@ def test_versioned_synthetic_defensive_corpus_has_a_local_retrieval_report() -> 
         assert any(item["test_type"] == "conflicting_references" for item in report["results"])
         assert any(item["test_type"] == "instruction_resistance" for item in report["results"])
         assert all(item["latency_ms"] >= 0 for item in report["results"])
+    finally:
+        store.close()
+
+
+def test_heldout_synthetic_retrieval_split_is_disjoint_and_scored() -> None:
+    metadata, documents, questions = load_corpus("heldout")
+    _, _, development_questions = load_corpus()
+    fixture_dir = Path(__file__).parents[1] / "fixtures" / "defensive_retrieval_v1"
+    development = json.loads((fixture_dir / "evaluation.json").read_text(encoding="utf-8"))
+    heldout = json.loads((fixture_dir / "evaluation_holdout.json").read_text(encoding="utf-8"))
+
+    assert len(documents) == 50
+    assert len(development_questions) == 150
+    assert len(questions) == heldout["question_count"] == 36
+    assert heldout["split"] == "heldout"
+    assert len({item["question_id"] for item in questions}) == 36
+    assert not {item["question_id"] for item in development["questions"]} & {
+        item["question_id"] for item in questions
+    }
+    assert not {
+        " ".join(item["question"].casefold().split()) for item in development["questions"]
+    } & {" ".join(item["question"].casefold().split()) for item in questions}
+    assert sum(item["answerable"] for item in questions) == 26
+    assert sum(not item["answerable"] for item in questions) == 10
+
+    store = KnowledgeStore(":memory:")
+    dataset_name = "decepticon-synthetic-defensive-v1"
+    try:
+        for document in documents:
+            store.import_document(
+                dataset_name,
+                document["filename"],
+                document["content"],
+                licence="Apache-2.0",
+                source_url=metadata["source_url"],
+                licence_url=metadata["licence_url"],
+                provenance_note=metadata["provenance"],
+                licence_reviewed=True,
+            )
+        baseline = evaluate_local_corpus_retrieval(
+            store,
+            dataset_names=[dataset_name],
+            questions=questions,
+            corpus_metadata=metadata,
+            apply_keyword_threshold=False,
+        )
+        report = evaluate_local_corpus_retrieval(
+            store,
+            dataset_names=[dataset_name],
+            questions=questions,
+            corpus_metadata=metadata,
+        )
+
+        assert baseline["top1_accuracy"] == 0.611
+        assert baseline["precision_at_3"] == 0.384
+        assert baseline["recall_at_3"] == 0.981
+        assert report["fixtures"] == 36
+        assert report["answerable_question_count"] == 26
+        assert report["unanswerable_question_count"] == 10
+        assert report["top1_accuracy"] == 0.639
+        assert report["answerable_top1_accuracy"] == 0.885
+        assert report["precision_at_3"] == 0.538
+        assert report["recall_at_3"] == 0.904
+        assert report["mean_reciprocal_rank"] == 0.897
+        assert report["unanswerable_false_positive_rate"] == 1.0
+        assert report["by_test_type"]["cross_document"]["questions"] == 4
+        assert report["by_test_type"]["unanswerable"]["unanswerable_questions"] == 10
     finally:
         store.close()
 

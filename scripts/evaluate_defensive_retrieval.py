@@ -27,9 +27,13 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_ROOT = ROOT / "packages" / "decepticon" / "tests" / "fixtures" / "defensive_retrieval_v1"
 
 
-def load_corpus() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    manifest = json.loads((FIXTURE_ROOT / "evaluation.json").read_text(encoding="utf-8"))
-    metadata = manifest["corpus_metadata"]
+def load_corpus(
+    split: str = "development",
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    if split not in {"development", "heldout"}:
+        raise KnowledgeError(f"Unsupported evaluation split: {split}")
+    development = json.loads((FIXTURE_ROOT / "evaluation.json").read_text(encoding="utf-8"))
+    metadata = development["corpus_metadata"]
     documents = []
     for path in sorted((FIXTURE_ROOT / "documents").glob("REF-*.md")):
         documents.append(
@@ -38,11 +42,35 @@ def load_corpus() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, 
                 "content": path.read_text(encoding="utf-8"),
             }
         )
-    if len(documents) != 50 or len(manifest["questions"]) != 150:
-        raise KnowledgeError(
-            "The versioned evaluation corpus must contain 50 documents and 150 questions"
-        )
-    return metadata, documents, manifest["questions"]
+    if len(documents) != 50 or len(development["questions"]) != 150:
+        raise KnowledgeError("The development corpus must contain 50 documents and 150 questions")
+    if split == "development":
+        return metadata, documents, development["questions"]
+
+    heldout = json.loads((FIXTURE_ROOT / "evaluation_holdout.json").read_text(encoding="utf-8"))
+    questions = heldout.get("questions")
+    if (
+        heldout.get("split") != "heldout"
+        or heldout.get("question_count") != 36
+        or not isinstance(questions, list)
+        or len(questions) != 36
+    ):
+        raise KnowledgeError("The held-out question manifest is invalid")
+    development_ids = {item.get("question_id") for item in development["questions"]}
+    development_text = {
+        " ".join(item.get("question", "").casefold().split()) for item in development["questions"]
+    }
+    heldout_ids = {item.get("question_id") for item in questions}
+    heldout_text = {" ".join(item.get("question", "").casefold().split()) for item in questions}
+    if development_ids & heldout_ids or development_text & heldout_text:
+        raise KnowledgeError("Held-out questions must not duplicate development questions or ids")
+
+    document_names = {item["filename"] for item in documents}
+    for question in questions:
+        for reference in question.get("relevant_documents", []):
+            if reference.get("document") not in document_names:
+                raise KnowledgeError("The held-out manifest references a missing corpus document")
+    return metadata, documents, questions
 
 
 def system_snapshot() -> dict[str, Any]:
@@ -71,6 +99,12 @@ def main() -> int:
         help="Run keyword baseline, local-embedding evaluation, or both.",
     )
     parser.add_argument(
+        "--split",
+        choices=("development", "heldout"),
+        default="development",
+        help="Choose the fixed development set or the separate held-out query set.",
+    )
+    parser.add_argument(
         "--workspace",
         type=Path,
         default=default_workspace_path(),
@@ -88,7 +122,7 @@ def main() -> int:
     if args.model_answers and args.mode == "both":
         parser.error("--model-answers requires --mode keyword or --mode semantic")
 
-    metadata, documents, questions = load_corpus()
+    metadata, documents, questions = load_corpus(args.split)
     dataset_name = "decepticon-synthetic-defensive-v1"
     store = KnowledgeStore(":memory:")
     control_plane: DecepticonFusionControlPlane | None = None
@@ -203,6 +237,8 @@ def main() -> int:
                 "automated_abstention_check": "heuristic proxy",
             }
         for report in reports.values():
+            report["evaluation_split"] = args.split
+            report["question_count"] = len(questions)
             report["benchmark"]["system"] = system_snapshot()
         print(json.dumps({"evaluations": reports}, ensure_ascii=False, indent=2))
         return 0
