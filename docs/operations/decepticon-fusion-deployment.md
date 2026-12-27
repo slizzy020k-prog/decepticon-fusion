@@ -4,6 +4,12 @@ Replit is only a development environment. The Fusion runtime, dashboard, databas
 
 ## Windows 11 setup
 
+For the per-user graphical setup executable, the portable ZIP, the PowerShell
+alternative, and end-user troubleshooting, see the
+[Windows installation guide](windows-installation-guide.md). This guide's
+`uv` steps below are for source developers, not required by the packaged
+application.
+
 Install `uv` 0.13.14 or newer using the [official uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/), then run from the repository root. Setup installs the pinned Python 3.13.18 runtime:
 
 ```powershell
@@ -57,7 +63,7 @@ uv run --locked --python 3.13.18 --project packages/decepticon-fusion decepticon
 
 The archive includes SQLite Online Backup API snapshots and other workspace files, excludes prior backup archives, and rejects symlinks. Restore rejects traversal paths, symlinks, case-colliding paths, and archives larger than 10 GiB uncompressed by default. Keep backup files in a location protected by the operator's Windows account.
 
-## One-folder Windows package
+## Windows package and installer
 
 Build on native Windows:
 
@@ -65,9 +71,42 @@ Build on native Windows:
 .\scripts\build-fusion-windows.ps1
 ```
 
-The output goes to `generated-artifacts\fusion-windows\DecepticonFusion\`. The build does not bundle model weights, Docker Desktop, or GPU drivers. `.github/workflows/fusion-windows-build.yml` provides an opt-in `workflow_dispatch` Windows check; it does not run on pushes. The workflow pins Python 3.13.18 and uv 0.13.14, checks the lock, runs focused Fusion tests, Ruff, and a dependency audit, exercises setup/loopback/backup/restore/package launch/shutdown, creates SHA-256 checksums, and uploads the package and failure diagnostics. GitHub Actions has no interactive desktop, so the browser process is checked but not visually inspected. Run the workflow on the exact revision to be verified; a passing run is required before claiming native Windows readiness.
+The output goes to `generated-artifacts\fusion-windows\DecepticonFusion\`.
+The builder also writes `SHA256SUMS.txt` beside that folder and includes the
+installation, quick-start, troubleshooting, diagnostic, and PowerShell
+installer files. It does not bundle model weights, Docker Desktop, or GPU
+drivers.
 
-The prior smoke run passed on commit `37bd9e113ad6606ab39c87c39e808520289eabdb` on December 25, 2026: [workflow run](https://github.com/slizzy020k-prog/decepticon-fusion/actions/runs/51863891998). It verified setup and workspace status from a clean checkout, loopback-only source launch with the local URL printed, rejection of a non-loopback bind, backup restore into a separate workspace, one-folder build and launch, browser-process invocation, and shutdown with the listener released. The packaged app served on `127.0.0.1:8765`; the source launcher served on `127.0.0.1:18765`. Download the 14-day `decepticon-fusion-windows` artifact from the workflow run. These results are from an earlier revision; the expanded checks have not yet run.
+To build the graphical installer, install NSIS 3.13 from the official
+[NSIS download page](https://nsis.sourceforge.io/Download), then run:
+
+```powershell
+.\scripts\build-fusion-windows-installer.ps1
+```
+
+The build script requires NSIS 3.13, checks the compiler version, and writes a
+versioned setup executable with a SHA-256 sidecar. The installer uses the
+per-user LocalAppData program folder, opens a compatibility inventory, allows a
+separate workspace path, and offers optional provider download links. It does
+not require administrator access, install providers, or download model
+weights.
+
+`.github/workflows/fusion-windows-build.yml` provides an opt-in
+`workflow_dispatch` Windows check; it does not run on pushes. The workflow
+pins Python 3.13.18, uv 0.13.14, and the NSIS 3.13 setup executable SHA-256. It
+checks the lock, runs focused Fusion tests, Ruff, and a dependency audit,
+exercises setup/loopback/backup/restore/package launch/shutdown, builds the
+graphical installer, tests the PowerShell installer, and verifies that
+uninstall preserves workspace data. It uploads the installer, portable
+package, checksums, and failure diagnostics. GitHub Actions has no interactive
+desktop, so browser behavior is checked by process and loopback response, not
+visually inspected. Run the workflow on the exact revision to be verified; a
+passing hosted Windows run does not qualify Windows 11 client or RTX 3050
+behavior.
+
+The installer and documentation are build artifacts only until a new version
+is prepared and explicitly published. The already published v0.1.0 assets are
+not overwritten by these changes.
 
 GitHub's `windows-latest` label resolved to Microsoft Windows Server 2025 (build `10.0.26100`), not Windows 11 client. This proves the tested setup, packaging, and process behavior on a native Windows host, but it does not establish Windows 11 desktop compatibility. The hosted runner has no interactive desktop, so the browser process was checked but not visually inspected. Before claiming Windows 11 client readiness, repeat the smoke test on a Windows 11 machine or self-hosted runner. No model weights or GPU drivers are included or tested.
 

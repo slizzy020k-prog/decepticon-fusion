@@ -72,6 +72,11 @@ but the operator must verify individual terms before redistribution. See the
 
 Setup uses Python 3.13.18 and the locked Fusion dependencies. The launcher stores the default workspace in `%LOCALAPPDATA%\DecepticonFusion`. It does not install model weights or require Replit, a cloud AI service, or a Replit subscription. The first-run checklist is informational; configure an installed local provider from **AI Models** and test its connection. A provider such as Ollama must be installed and started separately. If no browser opens, the launcher prints the local URL.
 
+For the end-user Windows installer, PowerShell alternative, first-launch
+steps, and troubleshooting, see the
+[Windows installation guide](docs/operations/windows-installation-guide.md).
+These packaged options do not require Python or `uv`.
+
 Build the one-folder Windows package on Windows 11 with:
 
 ```powershell

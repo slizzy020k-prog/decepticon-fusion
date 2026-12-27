@@ -537,6 +537,7 @@ Add-AcceptanceCheck `
 Write-Host "Launching the one-folder executable on 127.0.0.1:$PackagePort."
 Assert-NoListener -Port $PackagePort
 $env:LOCALAPPDATA = Join-Path $testRoot 'packaged-local-app-data'
+$packagedWorkspace = Join-Path $testRoot 'operator selected workspace'
 $packageStdOut = Join-Path $logDirectory 'package-stdout.log'
 $packageStdErr = Join-Path $logDirectory 'package-stderr.log'
 $packageStartedAt = Get-Date
@@ -544,7 +545,7 @@ $packageProcess = $null
 try {
     $packageProcess = Start-ProcessTree `
         -FilePath $extractedExecutable `
-        -ArgumentList @() `
+        -ArgumentList @('--workspace', "`"$packagedWorkspace`"") `
         -StdOutPath $packageStdOut `
         -StdErrPath $packageStdErr
     Wait-ForDashboard -Port $PackagePort -Process $packageProcess -StdOutPath $packageStdOut -StdErrPath $packageStdErr
@@ -579,7 +580,6 @@ try {
         throw "The packaged app did not print its local URL or start a browser. Output: $packageOutputText"
     }
 
-    $packagedWorkspace = Join-Path $env:LOCALAPPDATA 'DecepticonFusion'
     if (-not (Test-Path -LiteralPath (Join-Path $packagedWorkspace 'databases\control_plane.db'))) {
         throw "The packaged app did not initialize its local workspace at $packagedWorkspace."
     }

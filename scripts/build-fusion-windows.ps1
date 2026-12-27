@@ -58,6 +58,22 @@ try {
             Destination = 'INSTALL.txt'
         },
         @{
+            Source = Join-Path $repository 'docs\operations\windows-installation-guide.md'
+            Destination = 'INSTALLATION_GUIDE.md'
+        },
+        @{
+            Source = Join-Path $repository 'docs\operations\windows-quick-start.md'
+            Destination = 'QUICK_START.md'
+        },
+        @{
+            Source = Join-Path $repository 'docs\operations\windows-troubleshooting.md'
+            Destination = 'TROUBLESHOOTING.md'
+        },
+        @{
+            Source = Join-Path $repository 'scripts\install-fusion-windows.ps1'
+            Destination = 'INSTALL-FUSION-WINDOWS.ps1'
+        },
+        @{
             Source = Join-Path $repository 'docs\operations\fusion-windows-v0.1.0-release-notes.md'
             Destination = 'RELEASE_NOTES.txt'
         },
@@ -99,6 +115,16 @@ try {
         "source_commit=$revision"
         "source_tag=$($tag.Trim())"
     ) | Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding ascii
+
+    $packageRoot = (Resolve-Path -LiteralPath $package).Path
+    $checksumLines = Get-ChildItem -LiteralPath $packageRoot -File -Recurse -Force |
+        Sort-Object FullName |
+        ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath($packageRoot, $_.FullName).Replace('\', '/')
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $relative"
+        }
+    $checksumLines | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
 
     Write-Output $package
 } finally {

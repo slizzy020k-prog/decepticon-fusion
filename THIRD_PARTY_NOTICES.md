@@ -27,3 +27,13 @@ datasets listed by the Knowledge Base catalogue. Verify each dataset's licence
 and redistribution terms with its publisher.
 
 This notice is informational and is not legal advice.
+
+## Windows installer
+
+The Windows setup executable is generated with NSIS 3.13. NSIS source,
+plug-ins, documentation, examples, header files, and graphics are licensed
+under the zlib/libpng license. The setup uses NSIS's zlib compressor; it does
+not bundle or modify NSIS's LZMA module. See the
+[NSIS license](https://nsis.sourceforge.io/License) and
+[NSIS release page](https://nsis.sourceforge.io/Download) for the corresponding
+upstream terms and source.

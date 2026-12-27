@@ -1,12 +1,23 @@
-DECEPTICON FUSION — PORTABLE WINDOWS PACKAGE
+DECEPTICON FUSION — WINDOWS PACKAGE
+
+Choose an installation method
+-----------------------------
+1. For the guided per-user setup, run the versioned
+   DecepticonFusion-<version>-windows-x64-setup.exe and follow
+   INSTALLATION_GUIDE.md.
+2. To use the PowerShell alternative, extract the complete ZIP so
+   SHA256SUMS.txt stays beside the DecepticonFusion folder. Run
+   DecepticonFusion\INSTALL-FUSION-WINDOWS.ps1 from that folder.
+3. To use the package without installing shortcuts, follow the portable steps
+   below.
 
 Install
 -------
 1. Extract the ZIP to a user-writable folder. Do not run the executable from
    inside the compressed ZIP.
 2. Keep the extracted DecepticonFusion folder and its sibling SHA256SUMS.txt
-    together. The folder contains INSTALL.txt, RELEASE_NOTES.txt,
-    THIRD_PARTY_NOTICES.txt and BUILD-INFO.txt.
+     together. The folder contains installation, quick-start, troubleshooting,
+    diagnostic, release-note, licence, notice and build-identity files.
 3. Verify the ZIP against its .sha256 sidecar before extraction, then verify the
    files against SHA256SUMS.txt before first launch.
 4. Run DecepticonFusion.exe from the extracted folder. It serves the dashboard
@@ -38,15 +49,21 @@ Install
 8. Review the Markdown report before sharing it. It does not include prompts,
    user documents, credentials, provider URLs, or model responses. Physical
    Windows 11 / RTX 3050 qualification remains pending until the report and the
-   full acceptance results are reviewed.
+    full acceptance results are reviewed.
 
 Workspace and removal
 ---------------------
 The default operational workspace is
 %LOCALAPPDATA%\DecepticonFusion and is separate from the extracted app folder.
-Removing the app folder does not delete workspace data. Back up the workspace
-before removing or moving it. To remove workspace data, close Fusion first and
-delete that workspace explicitly; backups remain separate copies.
+The guided and PowerShell installers let you choose a separate workspace.
+Uninstalling the app does not delete workspace data. Back up the workspace
+before moving it. To remove workspace data, close Fusion first and delete that
+workspace explicitly; backups remain separate copies.
+
+The setup executable installs per-user and does not require administrator
+access. Rerunning it in the same application folder repairs or updates app
+files. The NSIS installer is built with version 3.13 and uses its zlib
+compressor; third-party notices are included in the package.
 
 Known limitations
 -----------------
